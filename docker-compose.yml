@@ -1,0 +1,7 @@
+services:
+  warden-mailhog:
+    image: mailhog/mailhog:latest
+    restart: always
+    ports:
+      - "1025:1025" # SMTP Port
+      - "8025:8025" # Web UI Port

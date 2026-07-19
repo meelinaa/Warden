@@ -1,0 +1,16 @@
+namespace Warden.Enums;
+
+/// <summary>
+/// Defines the triggers that cause state transitions in the monitor pair state machine. 
+/// These events are fired based on health check results.
+/// </summary>
+public enum PairTrigger
+{
+    Initialized,
+    HealthCheckFailed,
+    DegradedThresholdReached,
+    MainCrashed,
+    ManualReset,
+    HealthCheckOk,
+    RecoveryConfirmed,
+}

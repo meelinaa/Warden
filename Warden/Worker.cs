@@ -1,16 +1,70 @@
+using Microsoft.Extensions.Options;
+using Serilog;
+using Serilog.Core;
+using Warden.Monitoring;
+using Warden.Notification;
+using Warden.StateMachine;
+using Warden.Models;
+using Warden.Enums;
+
 namespace Warden;
 
-public class Worker(ILogger<Worker> logger) : BackgroundService
+/// <summary>
+/// Background worker service that initializes and manages the monitoring loops for all configured monitor pairs.
+/// This service is essential for keeping the state machines ticking and the application running continually.
+/// </summary>
+public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, MonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier) : BackgroundService
 {
+    private readonly ILogger<Worker> _logger = logger;
+
+    /// <summary>
+    /// Executes the background service logic, reading monitor pairs from the configuration and starting their loops.
+    /// </summary>
+    /// <param name="stoppingToken">Token to monitor for cancellation requests.</param>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        _logger.LogInformation("---------------------------------------------");
+        _logger.LogInformation("Worker service is starting.");
+        _logger.LogInformation("---------------------------------------------\n");
+        List<MonitorPairConfig> pairs = options.Value.MonitorPairs;
+        IEnumerable<Task> tasks = pairs.Select(pair => RunPairLoop(pair, stoppingToken));
+        await Task.WhenAll(tasks);
+    }
+
+    /// <summary>
+    /// Runs the monitoring loop for a single monitor pair, ticking its state machine at the configured interval.
+    /// </summary>
+    /// <param name="pair">The monitor pair configuration.</param>
+    /// <param name="ct">Cancellation token to stop the loop.</param>
+    private async Task RunPairLoop(MonitorPairConfig pair, CancellationToken ct)
+    {
+        IMonitorTarget mainTarget = targetFactory.Create(pair.Main);
+        IMonitorTarget fallbackTarget = targetFactory.Create(pair.Fallback);
+        PairStateMachine stateMachine = new(pair.Name, mainTarget, fallbackTarget, emailNotifier);
+        
+        pairManager.Register(pair.Name, stateMachine);
+        _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
+        // Initialize the startup state for the pair
+        await stateMachine.FireAsync(PairTrigger.Initialized);
+        while (!ct.IsCancellationRequested)
         {
-            if (logger.IsEnabled(LogLevel.Information))
+            try
             {
-                logger.LogInformation("Worker running at: {time}", DateTimeOffset.Now);
+                await stateMachine.TickAsync(ct);
             }
-            await Task.Delay(1000, stoppingToken);
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error occurred while processing pair: {PairName}", pair.Name);
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(pair.HealthCheckIntervalSeconds), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
         }
     }
 }

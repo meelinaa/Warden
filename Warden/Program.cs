@@ -1,7 +1,44 @@
+using Docker.DotNet;
+using Serilog;
 using Warden;
+using Warden.Monitoring;
+using Warden.Notification;
+using Warden.StateMachine;
+using Warden.Models;
 
-var builder = Host.CreateApplicationBuilder(args);
+WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSerilog(config =>
+{
+    config.ReadFrom.Configuration(builder.Configuration)
+          .WriteTo.Console();
+});
+
+DockerClient client = new DockerClientConfiguration(new Uri("npipe://./pipe/docker_engine")).CreateClient();
+builder.Services.AddSingleton(client);
+
+builder.Services.Configure<MonitorSettings>(builder.Configuration.GetSection("MonitorSettings"));
+builder.Services.AddSingleton<MonitorTargetFactory>();
+builder.Services.AddSingleton<PairManager>();
+builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
+
+// Configure default HttpClient with a timeout for health checks
+builder.Services.AddHttpClient(Microsoft.Extensions.Options.Options.DefaultName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+
+// Run as a Windows Service
+builder.Services.AddWindowsService(options =>
+{
+    options.ServiceName = "Warden Monitor";
+});
+
 builder.Services.AddHostedService<Worker>();
+builder.Services.AddControllers();
+// Register health checks service required for MapHealthChecks
+builder.Services.AddHealthChecks();
 
-var host = builder.Build();
-host.Run();
+WebApplication app = builder.Build();
+app.MapHealthChecks("/health");
+app.MapControllers();
+app.Run();
