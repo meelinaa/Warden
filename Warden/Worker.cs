@@ -16,6 +16,7 @@ namespace Warden;
 public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, MonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier) : BackgroundService
 {
     private readonly ILogger<Worker> _logger = logger;
+    private readonly IEmailNotifier _emailNotifier = emailNotifier;
 
     /// <summary>
     /// Executes the background service logic, reading monitor pairs from the configuration and starting their loops.
@@ -40,7 +41,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, M
     {
         IMonitorTarget mainTarget = targetFactory.Create(pair.Main);
         IMonitorTarget fallbackTarget = targetFactory.Create(pair.Fallback);
-        PairStateMachine stateMachine = new(pair.Name, mainTarget, fallbackTarget, emailNotifier);
+        PairStateMachine stateMachine = CreatePair(pair.Name, mainTarget, fallbackTarget);
         
         pairManager.Register(pair.Name, stateMachine);
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
@@ -66,5 +67,24 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, M
                 break;
             }
         }
+    }
+
+    public PairStateMachine CreatePair(string name, IMonitorTarget main, IMonitorTarget fallback)
+    {
+        // StateMachine ohne Mail-Kenntnis erstellen
+        var stateMachine = new PairStateMachine(name, main, fallback);
+
+        // Hier verbinden wir die Events mit unserer Benachrichtigungslogik:
+        stateMachine.OnMainServiceCrashedAsync += async (sender, message) =>
+        {
+            await _emailNotifier.SendAlertAsync(sender.Name, "MAIN SERVICE CRASHED", message);
+        };
+
+        stateMachine.OnMainServiceRecoveredAsync += async (sender, message) =>
+        {
+            await _emailNotifier.SendAlertAsync(sender.Name, "SERVICE RECOVERED", message);
+        };
+
+        return stateMachine;
     }
 }

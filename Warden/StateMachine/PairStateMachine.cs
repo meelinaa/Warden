@@ -1,7 +1,6 @@
 using Stateless;
 using Warden.Enums;
 using Warden.Monitoring;
-using Warden.Notification;
 
 namespace Warden.StateMachine
 {
@@ -14,22 +13,23 @@ namespace Warden.StateMachine
         private readonly StateMachine<PairState, PairTrigger> _machine;
         private readonly IMonitorTarget _mainTarget;
         private readonly IMonitorTarget _fallbackTarget;
-        private readonly IEmailNotifier _emailNotifier;
 
         public string Name { get; }
         public PairState CurrentState => _machine.State;
         public HealthStatus? LastMainHealth { get; private set; }
         public HealthStatus? LastFallbackHealth { get; private set; }
 
+        public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
+        public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
+
         /// <summary>
         /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
         /// </summary>
-        public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget, IEmailNotifier emailNotifier)
+        public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget)
         {
             Name = name;
             _mainTarget = mainTarget;
             _fallbackTarget = fallbackTarget;
-            _emailNotifier = emailNotifier;
 
             _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -44,7 +44,11 @@ namespace Warden.StateMachine
                 .OnEntryFromAsync(PairTrigger.HealthCheckOk, async () => 
                 {
                     // Called when transition back to Healthy from Recovering.
-                    await _emailNotifier.SendAlertAsync(Name, "SERVICE RECOVERED", $"The main service for {Name} has recovered and normal operation resumed.");
+                    //await _emailNotifier.SendAlertAsync(Name, "SERVICE RECOVERED", $"The main service for {Name} has recovered and normal operation resumed.");
+                    if (OnMainServiceRecoveredAsync != null)
+                    {
+                        await OnMainServiceRecoveredAsync.Invoke(this, $"The main service for {Name} has recovered.");
+                    }
                 })
                 .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive)
                 .Permit(PairTrigger.MainCrashed, PairState.FallbackActive);
@@ -54,7 +58,11 @@ namespace Warden.StateMachine
             _machine.Configure(PairState.FallbackActive)
                 .OnEntryAsync(async () =>
                 {
-                    await _emailNotifier.SendAlertAsync(Name, "MAIN SERVICE CRASHED", $"The main service for {Name} failed. The fallback service is being activated.");
+                    //await _emailNotifier.SendAlertAsync(Name, "MAIN SERVICE CRASHED", $"The main service for {Name} failed. The fallback service is being activated.");
+                    if (OnMainServiceCrashedAsync != null)
+                    {
+                        await OnMainServiceCrashedAsync.Invoke(this, $"The main service for {Name} failed. Activating fallback.");
+                    }
                     await _mainTarget.StopAsync();
                     await _fallbackTarget.StartAsync();
                 })

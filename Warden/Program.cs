@@ -13,7 +13,17 @@ builder.Services.AddSerilog(config =>
           .WriteTo.Console();
 });
 
-DockerClient client = new DockerClientConfiguration(new Uri("npipe://./pipe/docker_engine")).CreateClient();
+string dockerConfigurationPath;
+
+#if WINDOWS
+    dockerConfigurationPath = "npipe://./pipe/docker_engine";
+#elif LINUX
+    dockerConfigurationPath = "unix:///var/run/docker.sock";
+#else
+    dockerConfigurationPath = "npipe://./pipe/docker_engine";
+#endif
+
+DockerClient client = new DockerClientConfiguration(new Uri(dockerConfigurationPath)).CreateClient();
 builder.Services.AddSingleton(client);
 
 builder.Services.Configure<MonitorSettings>(builder.Configuration.GetSection("MonitorSettings"));
