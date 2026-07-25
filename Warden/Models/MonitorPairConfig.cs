@@ -10,5 +10,4 @@ public class MonitorPairConfig
     public MonitorTargetConfig Main { get; set; } = new();
     public MonitorTargetConfig Fallback { get; set; } = new();
     public int HealthCheckIntervalSeconds { get; set; } = 5;
-    public int FailureThreshold { get; set; } = 3;
 }
