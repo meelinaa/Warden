@@ -1,5 +1,5 @@
 ﻿using Warden.Enums;
-using Warden.Monitoring;
+using Warden.Monitoring.Interfaces;
 
 namespace Warden.Helper;
 

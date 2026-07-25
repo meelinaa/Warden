@@ -1,112 +1,108 @@
-using System;
-using System.Net.Http;
 using Docker.DotNet;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Warden.Models;
 using Warden.Monitoring;
-using Xunit;
 
-namespace Warden.Tests.Monitoring
+namespace Warden.Tests.Monitoring;
+
+public class MonitorTargetFactoryTests
 {
-    public class MonitorTargetFactoryTests
+    private readonly Mock<ILoggerFactory> _loggerFactoryMock;
+    private readonly Mock<IDockerClient> _dockerClientMock;
+    private readonly Mock<IHttpClientFactory> _httpClientFactoryMock;
+    private readonly MonitorTargetFactory _sut;
+
+    public MonitorTargetFactoryTests()
     {
-        private readonly Mock<ILoggerFactory> _loggerFactoryMock;
-        private readonly Mock<IDockerClient> _dockerClientMock;
-        private readonly Mock<IHttpClientFactory> _httpClientFactoryMock;
-        private readonly MonitorTargetFactory _sut;
+        _loggerFactoryMock = new Mock<ILoggerFactory>();
+        _loggerFactoryMock.Setup(x => x.CreateLogger(It.IsAny<string>())).Returns(Mock.Of<ILogger>());
 
-        public MonitorTargetFactoryTests()
-        {
-            _loggerFactoryMock = new Mock<ILoggerFactory>();
-            _loggerFactoryMock.Setup(x => x.CreateLogger(It.IsAny<string>())).Returns(Mock.Of<ILogger>());
-            
-            _dockerClientMock = new Mock<IDockerClient>();
-            
-            _httpClientFactoryMock = new Mock<IHttpClientFactory>();
-            _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient());
+        _dockerClientMock = new Mock<IDockerClient>();
 
-            _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object);
-        }
+        _httpClientFactoryMock = new Mock<IHttpClientFactory>();
+        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient());
 
-        // [R]IGHT: Happy Path for Windows
-        [Fact]
-        public void Create_ReturnsWindowsServiceMonitor_ForWindowsType()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "windows", ServiceName = "Spooler" };
+        _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object);
+    }
 
-            // Act
-            var result = _sut.Create(config);
+    // [R]IGHT: Happy Path for Windows
+    [Fact]
+    public void Create_ReturnsWindowsServiceMonitor_ForWindowsType()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "windows", ServiceName = "Spooler" };
 
-            // Assert
-            Assert.IsType<WindowsServiceMonitor>(result);
-        }
+        // Act
+        var result = _sut.Create(config);
 
-        // [R]IGHT: Happy Path for Docker
-        [Fact]
-        public void Create_ReturnsDockerServiceMonitor_ForDockerType()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "docker", ContainerName = "nginx" };
+        // Assert
+        Assert.IsType<WindowsServiceMonitor>(result);
+    }
 
-            // Act
-            var result = _sut.Create(config);
+    // [R]IGHT: Happy Path for Docker
+    [Fact]
+    public void Create_ReturnsDockerServiceMonitor_ForDockerType()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "docker", ContainerName = "nginx" };
 
-            // Assert
-            Assert.IsType<DockerServiceMonitor>(result);
-        }
+        // Act
+        var result = _sut.Create(config);
 
-        // [R]IGHT: Happy Path for Ping
-        [Fact]
-        public void Create_ReturnsHttpPingMonitor_ForPingType()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "ping", HealthCheckUrl = "http://test.com" };
+        // Assert
+        Assert.IsType<DockerServiceMonitor>(result);
+    }
 
-            // Act
-            var result = _sut.Create(config);
+    // [R]IGHT: Happy Path for Ping
+    [Fact]
+    public void Create_ReturnsHttpPingMonitor_ForPingType()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "ping", HealthCheckUrl = "http://test.com" };
 
-            // Assert
-            Assert.IsType<HttpPingMonitor>(result);
-        }
+        // Act
+        var result = _sut.Create(config);
 
-        // [R]IGHT: Happy Path for None
-        [Fact]
-        public void Create_ReturnsNoOpMonitor_ForNoneType()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "none" };
+        // Assert
+        Assert.IsType<HttpPingMonitor>(result);
+    }
 
-            // Act
-            var result = _sut.Create(config);
+    // [R]IGHT: Happy Path for None
+    [Fact]
+    public void Create_ReturnsNoOpMonitor_ForNoneType()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "none" };
 
-            // Assert
-            Assert.IsType<NoOpMonitor>(result);
-        }
+        // Act
+        var result = _sut.Create(config);
 
-        // [E]RROR: Ping without URL
-        [Fact]
-        public void Create_ThrowsArgumentException_ForPingWithoutUrl()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "ping" }; // HealthCheckUrl is null
+        // Assert
+        Assert.IsType<NoOpMonitor>(result);
+    }
 
-            // Act & Assert
-            var ex = Assert.Throws<ArgumentException>(() => _sut.Create(config));
-            Assert.Contains("HealthCheckUrl is required", ex.Message);
-        }
+    // [E]RROR: Ping without URL
+    [Fact]
+    public void Create_ThrowsArgumentException_ForPingWithoutUrl()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "ping" }; // HealthCheckUrl is null
 
-        // [E]RROR: Unknown type
-        [Fact]
-        public void Create_ThrowsNotSupportedException_ForUnknownType()
-        {
-            // Arrange
-            var config = new MonitorTargetConfig { Type = "unknown" };
+        // Act & Assert
+        var ex = Assert.Throws<ArgumentException>(() => _sut.Create(config));
+        Assert.Contains("HealthCheckUrl is required", ex.Message);
+    }
 
-            // Act & Assert
-            var ex = Assert.Throws<NotSupportedException>(() => _sut.Create(config));
-            Assert.Contains("is not supported", ex.Message);
-        }
+    // [E]RROR: Unknown type
+    [Fact]
+    public void Create_ThrowsNotSupportedException_ForUnknownType()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "unknown" };
+
+        // Act & Assert
+        var ex = Assert.Throws<NotSupportedException>(() => _sut.Create(config));
+        Assert.Contains("is not supported", ex.Message);
     }
 }

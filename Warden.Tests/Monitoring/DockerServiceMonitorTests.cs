@@ -1,142 +1,136 @@
-using System;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Warden.Enums;
 using Warden.Monitoring;
-using Xunit;
 
-namespace Warden.Tests.Monitoring
+namespace Warden.Tests.Monitoring;
+
+public class DockerServiceMonitorTests
 {
-    public class DockerServiceMonitorTests
+    private readonly Mock<IDockerClient> _clientMock;
+    private readonly Mock<IContainerOperations> _containerOpsMock;
+    private readonly Mock<ILogger<DockerServiceMonitor>> _loggerMock;
+    private readonly HttpClient _httpClient;
+    private readonly DockerServiceMonitor _sut;
+
+    public DockerServiceMonitorTests()
     {
-        private readonly Mock<IDockerClient> _clientMock;
-        private readonly Mock<IContainerOperations> _containerOpsMock;
-        private readonly Mock<ILogger<DockerServiceMonitor>> _loggerMock;
-        private readonly HttpClient _httpClient;
-        private readonly DockerServiceMonitor _sut;
+        _clientMock = new Mock<IDockerClient>();
+        _containerOpsMock = new Mock<IContainerOperations>();
 
-        public DockerServiceMonitorTests()
+        _clientMock.Setup(c => c.Containers).Returns(_containerOpsMock.Object);
+
+        _loggerMock = new Mock<ILogger<DockerServiceMonitor>>();
+        _httpClient = new HttpClient(); // HealthCheckUrl will be null to bypass HTTP ping
+
+        _sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, _loggerMock.Object, _httpClient);
+    }
+
+    // [R]IGHT: Status "running" returns Running
+    [Fact]
+    public async Task CheckHealthAsync_ReturnsRunning_WhenContainerIsRunning()
+    {
+        // Arrange
+        var response = new ContainerInspectResponse
         {
-            _clientMock = new Mock<IDockerClient>();
-            _containerOpsMock = new Mock<IContainerOperations>();
-            
-            _clientMock.Setup(c => c.Containers).Returns(_containerOpsMock.Object);
-            
-            _loggerMock = new Mock<ILogger<DockerServiceMonitor>>();
-            _httpClient = new HttpClient(); // HealthCheckUrl will be null to bypass HTTP ping
+            State = new ContainerState { Status = "running" }
+        };
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(response);
 
-            _sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, _loggerMock.Object, _httpClient);
-        }
+        // Act
+        var result = await _sut.CheckHealthAsync(CancellationToken.None);
 
-        // [R]IGHT: Status "running" returns Running
-        [Fact]
-        public async Task CheckHealthAsync_ReturnsRunning_WhenContainerIsRunning()
+        // Assert
+        Assert.Equal(HealthStatus.Running, result);
+    }
+
+    // [B]OUNDARY: Status "paused" returns Paused
+    [Fact]
+    public async Task CheckHealthAsync_ReturnsPaused_WhenContainerIsPaused()
+    {
+        // Arrange
+        var response = new ContainerInspectResponse
         {
-            // Arrange
-            var response = new ContainerInspectResponse
-            {
-                State = new ContainerState { Status = "running" }
-            };
-            _containerOpsMock
-                .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-                .ReturnsAsync(response);
+            State = new ContainerState { Status = "paused" }
+        };
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(response);
 
-            // Act
-            var result = await _sut.CheckHealthAsync(CancellationToken.None);
+        // Act
+        var result = await _sut.CheckHealthAsync(CancellationToken.None);
 
-            // Assert
-            Assert.Equal(HealthStatus.Running, result);
-        }
+        // Assert
+        Assert.Equal(HealthStatus.Paused, result);
+    }
 
-        // [B]OUNDARY: Status "paused" returns Paused
-        [Fact]
-        public async Task CheckHealthAsync_ReturnsPaused_WhenContainerIsPaused()
+    // [B]OUNDARY: Status "exited" returns Stopped
+    [Fact]
+    public async Task CheckHealthAsync_ReturnsStopped_WhenContainerIsExited()
+    {
+        // Arrange
+        var response = new ContainerInspectResponse
         {
-            // Arrange
-            var response = new ContainerInspectResponse
-            {
-                State = new ContainerState { Status = "paused" }
-            };
-            _containerOpsMock
-                .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-                .ReturnsAsync(response);
+            State = new ContainerState { Status = "exited" }
+        };
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(response);
 
-            // Act
-            var result = await _sut.CheckHealthAsync(CancellationToken.None);
+        // Act
+        var result = await _sut.CheckHealthAsync(CancellationToken.None);
 
-            // Assert
-            Assert.Equal(HealthStatus.Paused, result);
-        }
+        // Assert
+        Assert.Equal(HealthStatus.Stopped, result);
+    }
 
-        // [B]OUNDARY: Status "exited" returns Stopped
-        [Fact]
-        public async Task CheckHealthAsync_ReturnsStopped_WhenContainerIsExited()
-        {
-            // Arrange
-            var response = new ContainerInspectResponse
-            {
-                State = new ContainerState { Status = "exited" }
-            };
-            _containerOpsMock
-                .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-                .ReturnsAsync(response);
+    // [E]RROR: Exception thrown during inspect returns/throws Exception (Wait, CheckHealthAsync catches and throws a wrapped Exception)
+    [Fact]
+    public async Task CheckHealthAsync_ThrowsException_OnDockerClientException()
+    {
+        // Arrange
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Exception("Docker daemon offline"));
 
-            // Act
-            var result = await _sut.CheckHealthAsync(CancellationToken.None);
+        // Act & Assert
+        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.CheckHealthAsync(CancellationToken.None));
+        Assert.Contains("Error checking health of container", ex.Message);
+    }
 
-            // Assert
-            Assert.Equal(HealthStatus.Stopped, result);
-        }
+    // [R]IGHT: StartAsync calls StartContainerAsync
+    [Fact]
+    public async Task StartAsync_CallsStartContainerAsync()
+    {
+        // Arrange
+        _containerOpsMock
+            .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
-        // [E]RROR: Exception thrown during inspect returns/throws Exception (Wait, CheckHealthAsync catches and throws a wrapped Exception)
-        [Fact]
-        public async Task CheckHealthAsync_ThrowsException_OnDockerClientException()
-        {
-            // Arrange
-            _containerOpsMock
-                .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-                .ThrowsAsync(new Exception("Docker daemon offline"));
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
 
-            // Act & Assert
-            var ex = await Assert.ThrowsAsync<Exception>(() => _sut.CheckHealthAsync(CancellationToken.None));
-            Assert.Contains("Error checking health of container", ex.Message);
-        }
+        // Assert
+        _containerOpsMock.Verify(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
 
-        // [R]IGHT: StartAsync calls StartContainerAsync
-        [Fact]
-        public async Task StartAsync_CallsStartContainerAsync()
-        {
-            // Arrange
-            _containerOpsMock
-                .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(true);
+    // [R]IGHT: StopAsync calls StopContainerAsync
+    [Fact]
+    public async Task StopAsync_CallsStopContainerAsync()
+    {
+        // Arrange
+        _containerOpsMock
+            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
-            // Act
-            await _sut.StartAsync(CancellationToken.None);
+        // Act
+        await _sut.StopAsync(CancellationToken.None);
 
-            // Assert
-            _containerOpsMock.Verify(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Once);
-        }
-
-        // [R]IGHT: StopAsync calls StopContainerAsync
-        [Fact]
-        public async Task StopAsync_CallsStopContainerAsync()
-        {
-            // Arrange
-            _containerOpsMock
-                .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(true);
-
-            // Act
-            await _sut.StopAsync(CancellationToken.None);
-
-            // Assert
-            _containerOpsMock.Verify(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
-        }
+        // Assert
+        _containerOpsMock.Verify(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 }

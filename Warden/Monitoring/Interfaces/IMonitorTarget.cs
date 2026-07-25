@@ -1,6 +1,6 @@
 using Warden.Enums;
 
-namespace Warden.Monitoring;
+namespace Warden.Monitoring.Interfaces;
 
 /// <summary>
 /// Defines the interface for a monitor target.

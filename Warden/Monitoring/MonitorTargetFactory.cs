@@ -1,18 +1,8 @@
 using Docker.DotNet;
-using Microsoft.Extensions.Logging;
-using System.Net.Http;
 using Warden.Models;
+using Warden.Monitoring.Interfaces;
 
 namespace Warden.Monitoring;
-
-/// <summary>
-/// Factory class for creating instances of IMonitorTarget based on the provided configuration.
-/// Allows dynamic instantiation of targets like Windows services, Docker containers, or HTTP pings.
-/// </summary>
-public interface IMonitorTargetFactory
-{
-    IMonitorTarget Create(MonitorTargetConfig config);
-}
 
 /// <summary>
 /// Factory class for creating instances of IMonitorTarget based on the provided configuration.
@@ -38,7 +28,7 @@ public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient do
 
         if (config.Type.Equals("ping", StringComparison.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrWhiteSpace(config.HealthCheckUrl)) 
+            if (string.IsNullOrWhiteSpace(config.HealthCheckUrl))
                 throw new ArgumentException("HealthCheckUrl is required for Ping monitor.");
             return new HttpPingMonitor(config.HealthCheckUrl, loggerFactory.CreateLogger<HttpPingMonitor>(), httpClient);
         }

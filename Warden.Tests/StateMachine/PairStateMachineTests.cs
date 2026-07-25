@@ -1,127 +1,122 @@
-using System;
-using System.Threading;
-using System.Threading.Tasks;
 using Moq;
 using Warden.Enums;
-using Warden.Monitoring;
+using Warden.Monitoring.Interfaces;
 using Warden.StateMachine;
-using Xunit;
 
-namespace Warden.Tests.StateMachine
+namespace Warden.Tests.StateMachine;
+
+public class PairStateMachineTests
 {
-    public class PairStateMachineTests
+    private readonly Mock<IMonitorTarget> _mainTargetMock;
+    private readonly Mock<IMonitorTarget> _fallbackTargetMock;
+    private readonly PairStateMachine _sut; // System Under Test
+
+    public PairStateMachineTests()
     {
-        private readonly Mock<IMonitorTarget> _mainTargetMock;
-        private readonly Mock<IMonitorTarget> _fallbackTargetMock;
-        private readonly PairStateMachine _sut; // System Under Test
+        _mainTargetMock = new Mock<IMonitorTarget>();
+        _fallbackTargetMock = new Mock<IMonitorTarget>();
+        _sut = new PairStateMachine("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object);
+    }
 
-        public PairStateMachineTests()
-        {
-            _mainTargetMock = new Mock<IMonitorTarget>();
-            _fallbackTargetMock = new Mock<IMonitorTarget>();
-            _sut = new PairStateMachine("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object);
-        }
+    // [R]IGHT: Happy Path
+    [Fact]
+    public async Task TickAsync_WhenMainIsRunning_TransitionsToHealthy()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
+        _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Stopped);
 
-        // [R]IGHT: Happy Path
-        [Fact]
-        public async Task TickAsync_WhenMainIsRunning_TransitionsToHealthy()
-        {
-            // Arrange
-            await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
-            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
-            _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Stopped);
+        // Act
+        await _sut.TickAsync(CancellationToken.None);
 
-            // Act
-            await _sut.TickAsync(CancellationToken.None);
+        // Assert
+        Assert.Equal(PairState.Healthy, _sut.CurrentState);
+    }
 
-            // Assert
-            Assert.Equal(PairState.Healthy, _sut.CurrentState);
-        }
+    // [C]ROSS-CHECK: State is updated correctly
+    [Fact]
+    public async Task TickAsync_UpdatesLastHealthProperties()
+    {
+        // Arrange
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Paused);
+        _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
 
-        // [C]ROSS-CHECK: State is updated correctly
-        [Fact]
-        public async Task TickAsync_UpdatesLastHealthProperties()
-        {
-            // Arrange
-            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Paused);
-            _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
+        // Act
+        await _sut.TickAsync(CancellationToken.None);
 
-            // Act
-            await _sut.TickAsync(CancellationToken.None);
+        // Assert
+        Assert.Equal(HealthStatus.Paused, _sut.LastMainHealth);
+        Assert.Equal(HealthStatus.Running, _sut.LastFallbackHealth);
+    }
 
-            // Assert
-            Assert.Equal(HealthStatus.Paused, _sut.LastMainHealth);
-            Assert.Equal(HealthStatus.Running, _sut.LastFallbackHealth);
-        }
+    // [I]NVERSE: Crash -> FallbackActive
+    [Fact]
+    public async Task TickAsync_WhenMainCrashes_TransitionsToFallbackActive_AndStartsFallback()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
 
-        // [I]NVERSE: Crash -> FallbackActive
-        [Fact]
-        public async Task TickAsync_WhenMainCrashes_TransitionsToFallbackActive_AndStartsFallback()
-        {
-            // Arrange
-            await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
-            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
-            
-            bool crashEventFired = false;
-            _sut.OnMainServiceCrashedAsync += (sender, msg) => { crashEventFired = true; return Task.CompletedTask; };
+        bool crashEventFired = false;
+        _sut.OnMainServiceCrashedAsync += (sender, msg) => { crashEventFired = true; return Task.CompletedTask; };
 
-            // Act
-            await _sut.TickAsync(CancellationToken.None);
+        // Act
+        await _sut.TickAsync(CancellationToken.None);
 
-            // Assert
-            Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
-            Assert.True(crashEventFired, "Crash event should have been fired.");
-            _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Main target should be stopped on crash.");
-            _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be started on crash.");
-        }
+        // Assert
+        Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
+        Assert.True(crashEventFired, "Crash event should have been fired.");
+        _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Main target should be stopped on crash.");
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be started on crash.");
+    }
 
-        // [I]NVERSE: Recovering -> Healthy
-        [Fact]
-        public async Task TickAsync_WhenMainRecovers_TransitionsThroughRecoveringToHealthy()
-        {
-            // Arrange
-            await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
-            await _sut.FireAsync(PairTrigger.MainCrashed); // Force to FallbackActive
+    // [I]NVERSE: Recovering -> Healthy
+    [Fact]
+    public async Task TickAsync_WhenMainRecovers_TransitionsThroughRecoveringToHealthy()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+        await _sut.FireAsync(PairTrigger.MainCrashed); // Force to FallbackActive
 
-            // Setup: Main reports Running to trigger transition to Recovering
-            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
-            
-            bool recoverEventFired = false;
-            _sut.OnMainServiceRecoveredAsync += (sender, msg) => { recoverEventFired = true; return Task.CompletedTask; };
+        // Setup: Main reports Running to trigger transition to Recovering
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
 
-            // Act 1: First tick, should go to Recovering
-            await _sut.TickAsync(CancellationToken.None);
-            Assert.Equal(PairState.Recovering, _sut.CurrentState);
-            _mainTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Main should be started when entering Recovering state.");
+        bool recoverEventFired = false;
+        _sut.OnMainServiceRecoveredAsync += (sender, msg) => { recoverEventFired = true; return Task.CompletedTask; };
 
-            // Act 2: Second tick, should go to Healthy and stop fallback
-            await _sut.TickAsync(CancellationToken.None);
-            
-            // Assert
-            Assert.Equal(PairState.Healthy, _sut.CurrentState);
-            Assert.True(recoverEventFired, "Recover event should have been fired.");
-            _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be stopped once Healthy.");
-        }
+        // Act 1: First tick, should go to Recovering
+        await _sut.TickAsync(CancellationToken.None);
+        Assert.Equal(PairState.Recovering, _sut.CurrentState);
+        _mainTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Main should be started when entering Recovering state.");
 
-        // [E]RROR CONDITIONS / [B]OUNDARY
-        [Fact]
-        public async Task FallbackActive_WhenMainStopThrows_StillStartsFallbackAndFiresFailureEvent()
-        {
-            // Arrange
-            await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
-            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
-            _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("Docker timeout"));
+        // Act 2: Second tick, should go to Healthy and stop fallback
+        await _sut.TickAsync(CancellationToken.None);
 
-            bool errorEventFired = false;
-            _sut.OnOperationFailedAsync += (sender, msg) => { errorEventFired = true; return Task.CompletedTask; };
+        // Assert
+        Assert.Equal(PairState.Healthy, _sut.CurrentState);
+        Assert.True(recoverEventFired, "Recover event should have been fired.");
+        _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be stopped once Healthy.");
+    }
 
-            // Act
-            await _sut.TickAsync(CancellationToken.None);
+    // [E]RROR CONDITIONS / [B]OUNDARY
+    [Fact]
+    public async Task FallbackActive_WhenMainStopThrows_StillStartsFallbackAndFiresFailureEvent()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
+        _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("Docker timeout"));
 
-            // Assert
-            Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
-            Assert.True(errorEventFired, "Operation failed event should have been fired because StopAsync threw.");
-            _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback MUST be started even if stopping the main target failed.");
-        }
+        bool errorEventFired = false;
+        _sut.OnOperationFailedAsync += (sender, msg) => { errorEventFired = true; return Task.CompletedTask; };
+
+        // Act
+        await _sut.TickAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
+        Assert.True(errorEventFired, "Operation failed event should have been fired because StopAsync threw.");
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback MUST be started even if stopping the main target failed.");
     }
 }

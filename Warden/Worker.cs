@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Options;
 using Serilog;
 using Serilog.Core;
-using Warden.Monitoring;
 using Warden.Notification;
 using Warden.StateMachine;
 using Warden.Models;
 using Warden.Enums;
+using Warden.Monitoring.Interfaces;
 
 namespace Warden;
 

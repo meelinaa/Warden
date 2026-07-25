@@ -1,4 +1,5 @@
 using Warden.Enums;
+using Warden.Monitoring.Interfaces;
 
 namespace Warden.Monitoring;
 
