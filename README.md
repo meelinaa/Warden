@@ -1,32 +1,35 @@
-# Warden - Resilient Service Monitor & Failover Orchestrator
+# Warden – Resilient Service Monitor & Failover Orchestrator
 
-Warden is a background service built with **.NET 10**. It acts as an automated orchestrator designed to monitor the health of critical system components and automatically trigger failover mechanisms when a primary service crashes or becomes unresponsive.
+Warden is a background service built with **.NET 10**. It monitors the health of critical system components and automatically triggers failover when a primary service crashes or becomes unresponsive.
 
-> **Note:** Warden is designed strictly as an orchestrator and monitor. It does **not** create, provision, or install services. All monitored targets (Windows Services, Docker Containers) must already exist and be configured on the host machine. Warden's responsibility is to observe their health, start them, and stop them as needed based on defined failover policies.
+> **Note:** Warden is an orchestrator, not a provisioner. All monitored targets (Windows Services, Docker Containers) must already exist on the host. Warden only observes, starts, and stops them.
+
+---
 
 ## 🚀 Key Features
 
-* **Multi-Target Monitoring:** Warden supports a variety of monitor targets out of the box:
-  * **Windows Services:** Deep integration via `ServiceController` to read service states and gracefully start/stop services.
-  * **Docker Containers:** Seamless container orchestration and status polling using the `Docker.DotNet` API.
-  * **Websites / HTTP Endpoints:** Continuous HTTP/HTTPS ping monitoring to ensure APIs or websites are reachable and returning successful status codes.
-* **Intelligent Failover (State Machine Pattern):** Warden relies on a robust State Machine architecture (powered by the `Stateless` library). When a **Main** service goes down, Warden automatically and safely shuts it down (if partially running) and spins up the **Fallback** service. Once the Main service recovers, the system seamlessly transitions back to a healthy state.
-* **Instant Email Notifications:** Whenever a service crashes, enters a failover state, or recovers, administrators receive instant email alerts.
-* **Local Development Ready:** The email notification system is pre-configured to work seamlessly with **MailHog** for local development and testing without needing a live external SMTP server.
+- **Multi-Target Monitoring:** Windows Services, Docker Containers, HTTP/HTTPS endpoints
+- **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
+- **Email Alerts:** Instant notifications on crash, failover, and recovery via MailKit (SMTP)
+- **REST API:** Real-time pair status via `GET /api/v1/pairs` and `GET /api/v1/pairs/{name}`
+- **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1`
+
+---
 
 ## 🛠️ Technical Highlights
 
-Warden is built with clean architecture and modern software engineering practices in mind—making it highly maintainable and extensible. It serves as an excellent showcase of modern .NET capabilities:
+- **.NET 10 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
+- **Stateless State Machine** – declarative transition configuration with async entry/exit actions
+- **MailKit for SMTP** – replaces the obsolete `System.Net.Mail.SmtpClient`
+- **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures
+- **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
+- **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
 
-* **.NET 10 & Worker Service:** Utilizes the latest ASP.NET Core `WebApplicationBuilder` combined with a `BackgroundService` worker to ensure the monitoring loops run continuously in the background as a Windows Service.
-* **Resilience Engineering (Polly):** Network operations, such as sending SMTP emails, are wrapped in exponential backoff retry policies using `Polly` to guarantee delivery even during transient network dropouts.
-* **Dependency Injection (DI):** Heavy utilization of .NET's native DI container. Monitor targets are generated dynamically using a `MonitorTargetFactory`, ensuring the `Worker` remains completely decoupled from the specific implementation details of the monitoring targets.
-* **Clean Exception Handling:** Designed with fault tolerance in mind. Unhandled exceptions during health checks or startup commands are properly caught, logged via `Serilog`, and propagated correctly to the state machine so the system never deadlocks.
-* **Asynchronous by Default:** Uses `async/await` and `CancellationToken` throughout the entire codebase, ensuring the service remains highly performant and responsive without blocking threads.
+---
 
-## ⚙️ Configuration Example
+## ⚙️ Configuration
 
-Warden is driven by a clean, declarative configuration file (`appsettings.json`):
+Warden is driven by `appsettings.json`:
 
 ```json
 "MonitorSettings": {
@@ -64,3 +67,127 @@ Warden is driven by a clean, declarative configuration file (`appsettings.json`)
   ]
 }
 ```
+
+**Supported `Type` values:** `WindowsService`, `Docker`, `Ping`, `None`
+
+---
+
+## 🐳 Local Development (MailHog)
+
+Warden ships with a `docker-compose.yml` that starts **MailHog** – a local SMTP test server that captures outgoing emails without sending them.
+
+```bash
+# Start MailHog (run from repo root)
+docker-compose up -d
+```
+
+| Port | Purpose |
+|------|---------|
+| `1025` | SMTP (configure in `appsettings.json`) |
+| `8025` | Web UI – view captured emails at [http://localhost:8025](http://localhost:8025) |
+
+The default `appsettings.json` already points to `localhost:1025`, so no changes are needed for local testing.
+
+---
+
+## 📦 Deployment (Windows Service)
+
+Quick start:
+
+```powershell
+# 1. Publish
+dotnet publish ./Warden/Warden.csproj -c Release -r win-x64 --self-contained false -o C:\Deploy\Warden
+
+# 2. Install (run as Administrator)
+sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto DisplayName= "Warden Monitor Service"
+sc.exe start "WardenMonitor"
+```
+
+---
+
+## 🌐 REST API
+
+Once running, the API is available at `http://localhost:<port>`:
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `GET` | `/api/v1/pairs` | All monitored pairs with current state |
+| `GET` | `/api/v1/pairs/{name}` | Single pair by name – `404` if not found |
+| `GET` | `/health` | ASP.NET Core health check endpoint |
+| `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI) |
+| `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema |
+
+Example response:
+
+```json
+[
+  {
+    "pairName": "OrderService",
+    "state": "Healthy",
+    "lastMainHealth": "Running",
+    "lastFallbackHealth": "Stopped"
+  }
+]
+```
+
+---
+
+## 🔍 Troubleshooting
+
+### Warden starts but no health checks run
+
+- Check `appsettings.json` – `MonitorPairs` must not be empty
+- Verify the configured `ServiceName` / container name exists on the host
+- Check logs for `"Starting monitoring loop for pair: {PairName}"` – if missing, the pair was not initialized
+
+### Container stays in "stopping" state
+
+- Warden gives Docker 10 seconds to complete a stop. If Docker is unresponsive (e.g. daemon crash), the timeout will expire and the exception is logged.
+- Check Docker daemon health: `docker info`
+
+### Emails are not arriving
+
+- Confirm MailHog is running: `docker ps` – look for `warden-mailhog`
+- Open [http://localhost:8025](http://localhost:8025) to see captured messages
+- For production SMTP, check firewall rules on port 25/587/465
+- Check Warden logs for `"Background email send failed"` – this means all 3 Polly retries failed
+
+### State machine stuck in FallbackActive
+
+- This means the Main service never reported `Running` after recovery
+- Check if the Main service process starts correctly outside of Warden
+- Inspect `GET /api/v1/pairs/{name}` – `lastMainHealth` will show the current health reading
+
+### Windows Service fails to start
+
+- Run `sc.exe query "WardenMonitor"` to check status
+- Check Windows Event Viewer → Windows Logs → Application for .NET runtime errors
+- Ensure .NET 10 Runtime is installed: `dotnet --version`
+- Verify the `binPath` in the service registration points to the correct `.exe`
+
+---
+
+## 📐 Architectural Decisions
+
+**Stateless over a custom state machine**
+- Invalid transitions (e.g. `HealthCheckOk` in `Startup` state) throw immediately – no silent failures
+- `OnEntryAsync` / `OnExitAsync` are built-in; a custom implementation would require ~150 lines of guard logic
+- `CanFire()` enables defensive checks before every trigger without maintaining manual state tables
+
+**MailKit over `System.Net.Mail.SmtpClient`**
+- `SmtpClient` has been officially marked `[Obsolete]` since .NET 5 (Microsoft recommends MailKit)
+- `SmtpClient` has no true async support (internally uses `Task.Factory.FromAsync`)
+- `SecureSocketOptions.None` in MailKit allows local MailHog development without any TLS configuration
+
+**Domain events over direct dependency**
+- `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises `OnMainServiceCrashedAsync`
+- `Worker` acts as the composition root, wiring mail and state machine together → SRP maintained
+
+**Fire-and-forget for email dispatch**
+- Polly retries (2s + 4s + 8s) would block the monitoring tick for up to 14s if awaited
+- `Task.Run` decouples SMTP dispatch from the health-check cycle; failures still reach the logger
+
+**Dedicated timeout token for Docker operations**
+- The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`
+- A Warden shutdown must not abort a running container stop – the container would be left half-stopped
+- Instead: a dedicated `CancellationTokenSource(10s)` is created per operation
