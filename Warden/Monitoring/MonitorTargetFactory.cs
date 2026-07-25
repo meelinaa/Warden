@@ -9,7 +9,16 @@ namespace Warden.Monitoring;
 /// Factory class for creating instances of IMonitorTarget based on the provided configuration.
 /// Allows dynamic instantiation of targets like Windows services, Docker containers, or HTTP pings.
 /// </summary>
-public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient dockerClient, IHttpClientFactory httpClientFactory)
+public interface IMonitorTargetFactory
+{
+    IMonitorTarget Create(MonitorTargetConfig config);
+}
+
+/// <summary>
+/// Factory class for creating instances of IMonitorTarget based on the provided configuration.
+/// Allows dynamic instantiation of targets like Windows services, Docker containers, or HTTP pings.
+/// </summary>
+public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient dockerClient, IHttpClientFactory httpClientFactory) : IMonitorTargetFactory
 {
     /// <summary>
     /// Creates an IMonitorTarget instance depending on the configuration type.

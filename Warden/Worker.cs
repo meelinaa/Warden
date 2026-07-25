@@ -13,7 +13,7 @@ namespace Warden;
 /// Background worker service that initializes and manages the monitoring loops for all configured monitor pairs.
 /// This service is essential for keeping the state machines ticking and the application running continually.
 /// </summary>
-public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, MonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier) : BackgroundService
+public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, IMonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier) : BackgroundService
 {
     private readonly ILogger<Worker> _logger = logger;
     private readonly IEmailNotifier _emailNotifier = emailNotifier;
