@@ -1,4 +1,5 @@
 using Docker.DotNet;
+using Scalar.AspNetCore;
 using Serilog;
 using Warden;
 using Warden.Monitoring;
@@ -48,7 +49,21 @@ builder.Services.AddControllers();
 // Register health checks service required for MapHealthChecks
 builder.Services.AddHealthChecks();
 
+// Register OpenAPI – the native .NET 10 solution for typed schema generation from controller attributes and DTOs.
+builder.Services.AddOpenApi("v1", options =>
+{
+    options.AddDocumentTransformer((document, context, ct) =>
+    {
+        document.Info.Title = "Warden API";
+        document.Info.Version = "v1";
+        document.Info.Description = "Real-time health status of all monitored service pairs.";
+        return Task.CompletedTask;
+    });
+});
+
 WebApplication app = builder.Build();
+app.MapOpenApi();
+app.MapScalarApiReference();
 app.MapHealthChecks("/health");
 app.MapControllers();
 app.Run();

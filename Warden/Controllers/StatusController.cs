@@ -1,32 +1,58 @@
 using Microsoft.AspNetCore.Mvc;
+using Warden.Models;
 using Warden.StateMachine;
 
 namespace Warden.Controllers;
 
 /// <summary>
-/// API controller that provides endpoints to retrieve the current status of the monitored services.
-/// It enables external dashboards or systems to view real-time health data.
+/// API controller that exposes the real-time status of all monitored service pairs.
+/// Enables external dashboards and tooling to query pair health without additional pings.
 /// </summary>
 [ApiController]
-[Route("api/v1")]
+[Route("api/v1/pairs")]
+[Produces("application/json")]
 public class StatusController(PairManager pairManager) : ControllerBase
 {
     /// <summary>
-    /// Retrieves the current health state of all configured monitor pairs from the manager.
-    /// This provides real-time live status (including PairState) without the delay of additional pings.
+    /// Returns the current health status of all configured monitor pairs.
     /// </summary>
-    [HttpGet("all")]
-    public IActionResult GetStatus()
+    /// <returns>A list of all pairs with their current state and last known health values.</returns>
+    [HttpGet]
+    [ProducesResponseType(typeof(IEnumerable<PairStatusDto>), StatusCodes.Status200OK)]
+    public ActionResult<IEnumerable<PairStatusDto>> GetAll()
     {
-        IEnumerable<PairStateMachine> machines = pairManager.GetAll();
-        var result = machines.Select(m => new
-        {
-            PairName = m.Name,
-            State = m.CurrentState.ToString(),
-            LastMainHealth = m.LastMainHealth.ToString(),
-            LastFallbackHealth = m.LastFallbackHealth.ToString()
-        });
+        IEnumerable<PairStatusDto> result = pairManager
+            .GetAll()
+            .Select(m => new PairStatusDto(
+                m.Name,
+                m.CurrentState.ToString(),
+                m.LastMainHealth?.ToString(),
+                m.LastFallbackHealth?.ToString()
+            ));
 
         return Ok(result);
+    }
+
+    /// <summary>
+    /// Returns the current health status of a single monitor pair by name.
+    /// </summary>
+    /// <param name="name">The unique name of the monitor pair as configured in appsettings.json.</param>
+    /// <returns>The pair status, or 404 if no pair with that name exists.</returns>
+    [HttpGet("{name}")]
+    [ProducesResponseType(typeof(PairStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<PairStatusDto> GetByName(string name)
+    {
+        PairStateMachine? machine = pairManager.Get(name);
+
+        if (machine is null)
+            return NotFound($"No monitor pair with name '{name}' found.");
+
+        return Ok(new PairStatusDto(
+            machine.Name,
+            machine.CurrentState.ToString(),
+            machine.LastMainHealth?.ToString(),
+            machine.LastFallbackHealth?.ToString()
+        ));
     }
 }
