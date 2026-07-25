@@ -21,11 +21,6 @@ namespace Warden.StateMachine
 
         public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
         public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
-
-        /// <summary>
-        /// Raised when an internal operation (e.g. StopAsync on the main target) fails.
-        /// Allows the caller to react to partial failures without the state machine needing a logger.
-        /// </summary>
         public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
 
         /// <summary>
@@ -68,10 +63,6 @@ namespace Warden.StateMachine
                     {
                         await OnMainServiceCrashedAsync.Invoke(this, $"The main service for {Name} failed. Activating fallback.");
                     }
-
-                    // StopAsync des Main-Targets kann fehlschlagen (z.B. Container bereits weg).
-                    // Wir loggen den Fehler, blockieren aber den Start des Fallbacks nicht –
-                    // die State Machine ist bereits in FallbackActive und muss konsistent bleiben.
                     try
                     {
                         await _mainTarget.StopAsync();
@@ -81,9 +72,6 @@ namespace Warden.StateMachine
                         if (OnOperationFailedAsync != null)
                             await OnOperationFailedAsync.Invoke(this, $"Failed to stop main target for '{Name}': {ex.Message}");
                     }
-
-                    // Fallback starten ist kritisch – schlägt das fehl, propagiert die Exception
-                    // zum Worker, der sie loggt. Der State bleibt FallbackActive, was korrekt ist.
                     await _fallbackTarget.StartAsync();
                 })
                 // As soon as the main service reports OK again, initiate recovery.

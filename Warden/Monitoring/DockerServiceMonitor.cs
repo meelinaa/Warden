@@ -50,7 +50,8 @@ namespace Warden.Monitoring
             try
             {
                 _logger.LogInformation("Starting container {ContainerName}", _containerName);
-                await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), ct);
+                using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10)); // 10s timeout for starting the container
+                await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), timeoutCts.Token); // Intentionally not using ct here: a Warden shutdown must not abort a container start mid-operation.
             }
             catch (Exception ex)
             {
@@ -65,7 +66,8 @@ namespace Warden.Monitoring
             try
             {
                 _logger.LogInformation("Stopping container {ContainerName}", _containerName);
-                await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), ct);
+                using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10)); // 10s timeout for stopping the container
+                await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), timeoutCts.Token); // Intentionally not using ct here: a Warden shutdown must not abort a container stop mid-operation.
             }
             catch (Exception ex)
             {

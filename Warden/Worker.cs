@@ -71,18 +71,38 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, M
 
     public PairStateMachine CreatePair(string name, IMonitorTarget main, IMonitorTarget fallback)
     {
-        // StateMachine ohne Mail-Kenntnis erstellen
         var stateMachine = new PairStateMachine(name, main, fallback);
 
-        // Hier verbinden wir die Events mit unserer Benachrichtigungslogik:
-        stateMachine.OnMainServiceCrashedAsync += async (sender, message) =>
+        stateMachine.OnMainServiceCrashedAsync += (sender, message) =>
         {
-            await _emailNotifier.SendAlertAsync(sender.Name, "MAIN SERVICE CRASHED", message);
+            _ = Task.Run(async () => // Fire and Forget
+            {
+                try 
+                { 
+                    await _emailNotifier.SendAlertAsync(sender.Name, "MAIN SERVICE CRASHED", message);
+                }
+                catch (Exception ex) 
+                { 
+                    _logger.LogError(ex, "Background email send failed for pair '{PairName}'", sender.Name); 
+                }
+            });
+            return Task.CompletedTask;
         };
 
-        stateMachine.OnMainServiceRecoveredAsync += async (sender, message) =>
+        stateMachine.OnMainServiceRecoveredAsync += (sender, message) =>
         {
-            await _emailNotifier.SendAlertAsync(sender.Name, "SERVICE RECOVERED", message);
+            _ = Task.Run(async () => // Fire and Forget
+            {
+                try 
+                {
+                    await _emailNotifier.SendAlertAsync(sender.Name, "SERVICE RECOVERED", message); 
+                }
+                catch (Exception ex) 
+                { 
+                    _logger.LogError(ex, "Background email send failed for pair '{PairName}'", sender.Name); 
+                }
+            });
+            return Task.CompletedTask;
         };
 
         stateMachine.OnOperationFailedAsync += (sender, message) =>
