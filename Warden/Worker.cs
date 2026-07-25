@@ -85,6 +85,12 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, M
             await _emailNotifier.SendAlertAsync(sender.Name, "SERVICE RECOVERED", message);
         };
 
+        stateMachine.OnOperationFailedAsync += (sender, message) =>
+        {
+            _logger.LogWarning("Operation failed in pair '{PairName}': {Message}", sender.Name, message);
+            return Task.CompletedTask;
+        };
+
         return stateMachine;
     }
 }

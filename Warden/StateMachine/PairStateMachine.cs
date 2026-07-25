@@ -23,6 +23,12 @@ namespace Warden.StateMachine
         public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
 
         /// <summary>
+        /// Raised when an internal operation (e.g. StopAsync on the main target) fails.
+        /// Allows the caller to react to partial failures without the state machine needing a logger.
+        /// </summary>
+        public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
+
+        /// <summary>
         /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
         /// </summary>
         public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget)
@@ -58,12 +64,26 @@ namespace Warden.StateMachine
             _machine.Configure(PairState.FallbackActive)
                 .OnEntryAsync(async () =>
                 {
-                    //await _emailNotifier.SendAlertAsync(Name, "MAIN SERVICE CRASHED", $"The main service for {Name} failed. The fallback service is being activated.");
                     if (OnMainServiceCrashedAsync != null)
                     {
                         await OnMainServiceCrashedAsync.Invoke(this, $"The main service for {Name} failed. Activating fallback.");
                     }
-                    await _mainTarget.StopAsync();
+
+                    // StopAsync des Main-Targets kann fehlschlagen (z.B. Container bereits weg).
+                    // Wir loggen den Fehler, blockieren aber den Start des Fallbacks nicht –
+                    // die State Machine ist bereits in FallbackActive und muss konsistent bleiben.
+                    try
+                    {
+                        await _mainTarget.StopAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        if (OnOperationFailedAsync != null)
+                            await OnOperationFailedAsync.Invoke(this, $"Failed to stop main target for '{Name}': {ex.Message}");
+                    }
+
+                    // Fallback starten ist kritisch – schlägt das fehl, propagiert die Exception
+                    // zum Worker, der sie loggt. Der State bleibt FallbackActive, was korrekt ist.
                     await _fallbackTarget.StartAsync();
                 })
                 // As soon as the main service reports OK again, initiate recovery.

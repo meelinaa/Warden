@@ -52,10 +52,10 @@ namespace Warden.Monitoring
                 _logger.LogInformation("Starting container {ContainerName}", _containerName);
                 await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), ct);
             }
-            catch
+            catch (Exception ex)
             {
-                _logger.LogError("Error starting container {ContainerName}", _containerName);
-                throw new Exception($"Error starting container {_containerName}");
+                _logger.LogError(ex, "Error starting container {ContainerName}", _containerName);
+                throw new Exception($"Error starting container {_containerName}", ex);
             }
         }
 
@@ -67,10 +67,10 @@ namespace Warden.Monitoring
                 _logger.LogInformation("Stopping container {ContainerName}", _containerName);
                 await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), ct);
             }
-            catch
+            catch (Exception ex)
             {
-                _logger.LogError("Error stopping container {ContainerName}", _containerName);
-                throw new Exception($"Error stopping container {_containerName}");
+                _logger.LogError(ex, "Error stopping container {ContainerName}", _containerName);
+                throw new Exception($"Error stopping container {_containerName}", ex);
             }
         }
     }
