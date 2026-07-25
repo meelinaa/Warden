@@ -132,6 +132,13 @@ Example response:
 
 ---
 
+## 🔒 Security Considerations
+
+- **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It is intended exclusively for internal monitoring dashboards within a secured network.
+- **Docker Socket:** Warden accesses the local `docker_engine` pipe. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
+
+---
+
 ## 🔍 Troubleshooting
 
 ### Warden starts but no health checks run
@@ -191,3 +198,15 @@ Example response:
 - The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`
 - A Warden shutdown must not abort a running container stop – the container would be left half-stopped
 - Instead: a dedicated `CancellationTokenSource(10s)` is created per operation
+
+---
+
+## 🔄 Continuous Integration (CI)
+
+This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability for all Pull Requests and merges into `main`/`develop`:
+
+- **Build & Test**: Builds the solution in Release mode, runs all xUnit tests, and uploads a Code Coverage report as an artifact.
+- **Linting**: Checks formatting via `dotnet format --verify-no-changes` to enforce clean code standards.
+- **Security**: Analyzes NuGet dependencies for known vulnerabilities (`dotnet list package --vulnerable`).
+
+> **Note:** Since this project does not include a Dockerfile (it only uses Docker Compose for MailHog), no Docker image build step is included in the CI.
