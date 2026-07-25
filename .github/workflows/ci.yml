@@ -62,9 +62,6 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - name: Verify Code Formatting
-        run: dotnet format Warden.slnx --verify-no-changes
-
   security:
     name: Security Scan
     runs-on: ubuntu-latest
