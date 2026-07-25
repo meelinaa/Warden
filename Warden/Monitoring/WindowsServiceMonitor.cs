@@ -1,6 +1,7 @@
 using System.ServiceProcess;
-using Warden.Models;
 using Warden.Enums;
+using Warden.Helper;
+using Warden.Models;
 
 namespace Warden.Monitoring
 {
@@ -26,7 +27,7 @@ namespace Warden.Monitoring
                 switch (serviceController.Status)
                 {
                     case ServiceControllerStatus.Running:
-                        return await CheckUrlHealthAsync(ct);
+                        return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _serviceName, _healthCheckUrl, _httpClient, ct);
                     case ServiceControllerStatus.Stopped:
                         _logger.LogWarning("Service {ServiceName} is Stopped", _serviceName);
                         return HealthStatus.Stopped;
@@ -49,31 +50,6 @@ namespace Warden.Monitoring
                 _logger.LogError(ex, "An error occurred while checking health for {ServiceName}", _serviceName);
                 return HealthStatus.Crashed;
             }
-        }
-
-        /// <summary>
-        /// Checks the health of the Windows Service via URL
-        /// </summary>
-        private async Task<HealthStatus> CheckUrlHealthAsync(CancellationToken ct)
-        {
-            if (!string.IsNullOrWhiteSpace(_healthCheckUrl))
-            {
-                try
-                {
-                    HttpResponseMessage response = await _httpClient.GetAsync(_healthCheckUrl, ct);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        _logger.LogWarning("Service {ServiceName} is running, but HealthCheck URL returned {StatusCode}", _serviceName, response.StatusCode);
-                        return HealthStatus.Crashed;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Service {ServiceName} is running, but HealthCheck URL request failed", _serviceName);
-                    return HealthStatus.Crashed;
-                }
-            }
-            return HealthStatus.Running;
         }
 
         /// <inheritdoc/>

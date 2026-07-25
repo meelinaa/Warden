@@ -18,7 +18,7 @@ public class StatusController(PairManager pairManager) : ControllerBase
     [HttpGet("all")]
     public IActionResult GetStatus()
     {
-        IEnumerable<PairManager> machines = pairManager.GetAll();
+        IEnumerable<PairStateMachine> machines = pairManager.GetAll();
         var result = machines.Select(m => new
         {
             PairName = m.Name,

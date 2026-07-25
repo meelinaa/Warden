@@ -1,6 +1,7 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Warden.Enums;
+using Warden.Helper;
 
 namespace Warden.Monitoring
 {
@@ -19,14 +20,14 @@ namespace Warden.Monitoring
         /// <inheritdoc/>
         public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
         {
-            ContainerInspectResponse inspect = await _client.Containers.InspectContainerAsync(_containerName, ct);
             try
             {
+                ContainerInspectResponse inspect = await _client.Containers.InspectContainerAsync(_containerName, ct);
 
                 switch (inspect.State.Status)
                 {
                     case "running":
-                        return await CheckUrlHealthAsync(ct);
+                        return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _containerName, _healthCheckUrl, _httpClient, ct);
                     case "paused":
                         return HealthStatus.Paused;
                     case "exited":
@@ -41,38 +42,15 @@ namespace Warden.Monitoring
                 _logger.LogError(ex, $"Error checking health of container {_containerName}");
                 throw new Exception($"Error checking health of container {_containerName}: {ex.Message}", ex);
             }
-        }
-
-        private async Task<HealthStatus> CheckUrlHealthAsync(CancellationToken ct)
-        {
-            if (!string.IsNullOrWhiteSpace(_healthCheckUrl))
-            {
-                try
-                {
-                    HttpResponseMessage response = await _httpClient.GetAsync(_healthCheckUrl, ct);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        _logger.LogWarning("Container {ContainerName} is running, but HealthCheck URL returned {StatusCode}", _containerName, response.StatusCode);
-                        return HealthStatus.Crashed;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Container {ContainerName} is running, but HealthCheck URL request failed", _containerName);
-                    return HealthStatus.Crashed;
-                }
-            }
-            return HealthStatus.Running;
-        }
+        }       
 
         /// <inheritdoc/>
-        public Task StartAsync(CancellationToken ct)
+        public async Task StartAsync(CancellationToken ct)
         {
             try
             {
                 _logger.LogInformation($"Starting container {_containerName}");
-                client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), ct);
-                return Task.CompletedTask;
+                await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), ct);
             }
             catch
             {
@@ -82,13 +60,12 @@ namespace Warden.Monitoring
         }
 
         /// <inheritdoc/>
-        public Task StopAsync(CancellationToken ct)
+        public async Task StopAsync(CancellationToken ct)
         {
             try
             {
                 _logger.LogInformation($"Stopping container {_containerName}");
-                client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), ct);
-                return Task.CompletedTask;
+                await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), ct);
             }
             catch
             {
