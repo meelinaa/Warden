@@ -17,14 +17,16 @@ public class SmtpEmailNotifier : IEmailNotifier
 {
     private readonly IOptions<MonitorSettings> _options;
     private readonly AsyncRetryPolicy _retryPolicy;
+    private readonly Func<MailKit.Net.Smtp.ISmtpClient> _clientFactory;
 
     /// <summary>
     /// Initializes a new instance of the SmtpEmailNotifier class.
     /// Configures the Polly retry policy for resilient email sending.
     /// </summary>
-    public SmtpEmailNotifier(IOptions<MonitorSettings> options)
+    public SmtpEmailNotifier(IOptions<MonitorSettings> options, Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null)
     {
         _options = options;
+        _clientFactory = clientFactory ?? (() => new SmtpClient());
         
         // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
         _retryPolicy = Policy
@@ -60,7 +62,7 @@ public class SmtpEmailNotifier : IEmailNotifier
                     Text = message
                 };
 
-                using SmtpClient client = new();
+                using MailKit.Net.Smtp.ISmtpClient client = _clientFactory();
                 // Connect without SSL/TLS for local mail server compatibility
                 await client.ConnectAsync(smtpConfig.Host, smtpConfig.Port, MailKit.Security.SecureSocketOptions.None);
                 await client.SendAsync(email);
