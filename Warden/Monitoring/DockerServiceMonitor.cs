@@ -39,7 +39,7 @@ namespace Warden.Monitoring
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Error checking health of container {_containerName}");
+                _logger.LogError(ex, "Error checking health of container {ContainerName}", _containerName);
                 throw new Exception($"Error checking health of container {_containerName}: {ex.Message}", ex);
             }
         }       
@@ -49,12 +49,12 @@ namespace Warden.Monitoring
         {
             try
             {
-                _logger.LogInformation($"Starting container {_containerName}");
+                _logger.LogInformation("Starting container {ContainerName}", _containerName);
                 await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), ct);
             }
             catch
             {
-                _logger.LogError($"Error starting container {_containerName}");
+                _logger.LogError("Error starting container {ContainerName}", _containerName);
                 throw new Exception($"Error starting container {_containerName}");
             }
         }
@@ -64,12 +64,12 @@ namespace Warden.Monitoring
         {
             try
             {
-                _logger.LogInformation($"Stopping container {_containerName}");
+                _logger.LogInformation("Stopping container {ContainerName}", _containerName);
                 await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), ct);
             }
             catch
             {
-                _logger.LogError($"Error stopping container {_containerName}");
+                _logger.LogError("Error stopping container {ContainerName}", _containerName);
                 throw new Exception($"Error stopping container {_containerName}");
             }
         }

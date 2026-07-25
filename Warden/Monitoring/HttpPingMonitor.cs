@@ -19,12 +19,12 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
                 return HealthStatus.Running;
             }
 
-            logger.LogWarning("HTTP Ping an {Url} schlug fehl mit Status Code: {StatusCode}", healthCheckUrl, response.StatusCode);
+            logger.LogWarning("HTTP ping to {Url} failed with status code: {StatusCode}", healthCheckUrl, response.StatusCode);
             return HealthStatus.Crashed;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "HTTP Ping an {Url} schlug fehl durch eine Exception", healthCheckUrl);
+            logger.LogWarning(ex, "HTTP ping to {Url} failed due to an exception", healthCheckUrl);
             return HealthStatus.Crashed;
         }
     }
