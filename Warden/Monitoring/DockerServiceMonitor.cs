@@ -9,11 +9,11 @@ namespace Warden.Monitoring
     /// Monitors a Docker container's status and optionally its HTTP health check endpoint.
     /// Allows the state machine to check health, start, and stop Docker containers.
     /// </summary>
-    public class DockerServiceMonitor(DockerClient client, string? containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient) : IMonitorTarget
+    public class DockerServiceMonitor(IDockerClient client, string? containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient) : IMonitorTarget
     {
         private readonly string? _containerName = containerName;
         private readonly string? _healthCheckUrl = healthCheckUrl;
-        private readonly DockerClient _client = client;
+        private readonly IDockerClient _client = client;
         private readonly ILogger<DockerServiceMonitor> _logger = logger;
         private readonly HttpClient _httpClient = httpClient;
 

@@ -9,19 +9,20 @@ namespace Warden.Monitoring
     /// Monitors a Windows Service's status and optionally its HTTP health check endpoint.
     /// Allows the state machine to check health, start, and stop Windows Services.
     /// </summary>
-    public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, ILogger<WindowsServiceMonitor> logger, HttpClient httpClient) : IMonitorTarget
+    public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, ILogger<WindowsServiceMonitor> logger, HttpClient httpClient, Func<string, IServiceControllerWrapper>? controllerFactory = null) : IMonitorTarget
     {
         private readonly string _serviceName = serviceName;
         private readonly string? _healthCheckUrl = healthCheckUrl;
         private readonly ILogger<WindowsServiceMonitor> _logger = logger;
         private readonly HttpClient _httpClient = httpClient;
+        private readonly Func<string, IServiceControllerWrapper> _controllerFactory = controllerFactory ?? (name => new ServiceControllerWrapper(name));
 
         /// <summary>
         /// Checks the health of the Windows Service and its health check URL if configured.
         /// </summary>
         public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
         {
-            using ServiceController serviceController = new(_serviceName);
+            using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
             try
             {
                 switch (serviceController.Status)
@@ -55,7 +56,7 @@ namespace Warden.Monitoring
         /// <inheritdoc/>
         public async Task StartAsync(CancellationToken ct = default)
         {
-            using ServiceController serviceController = new(_serviceName);
+            using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
             try
             {
                 if (serviceController.Status == ServiceControllerStatus.Running)
@@ -104,7 +105,7 @@ namespace Warden.Monitoring
         /// <inheritdoc/>
         public async Task StopAsync(CancellationToken ct = default)
         {
-            using ServiceController serviceController = new(_serviceName);
+            using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
             try
             {
                 if (serviceController.Status == ServiceControllerStatus.Stopped)

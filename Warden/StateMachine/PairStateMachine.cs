@@ -45,10 +45,19 @@ namespace Warden.StateMachine
                 .OnEntryFromAsync(PairTrigger.HealthCheckOk, async () => 
                 {
                     // Called when transition back to Healthy from Recovering.
-                    //await _emailNotifier.SendAlertAsync(Name, "SERVICE RECOVERED", $"The main service for {Name} has recovered and normal operation resumed.");
                     if (OnMainServiceRecoveredAsync != null)
                     {
                         await OnMainServiceRecoveredAsync.Invoke(this, $"The main service for {Name} has recovered.");
+                    }
+                    
+                    try 
+                    {
+                        await _fallbackTarget.StopAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        if (OnOperationFailedAsync != null)
+                            await OnOperationFailedAsync.Invoke(this, $"Failed to stop fallback target for '{Name}' after recovery: {ex.Message}");
                     }
                 })
                 .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive)
@@ -88,15 +97,7 @@ namespace Warden.StateMachine
                 .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
                 // If it crashes again immediately, abort recovery and return to Fallback.
                 .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive)
-                .Permit(PairTrigger.MainCrashed, PairState.FallbackActive)
-                // Once leave this state towards Healthy, can safely shut down the fallback.
-                .OnExitAsync(async () => 
-                {
-                    if (_machine.State == PairState.Healthy) // Only stop if it really goes to Healthy!
-                    {
-                        await _fallbackTarget.StopAsync();
-                    }
-                });
+                .Permit(PairTrigger.MainCrashed, PairState.FallbackActive);
         }
 
         /// <summary>
