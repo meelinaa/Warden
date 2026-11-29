@@ -148,7 +148,7 @@ public class HttpPingMonitorTests
         cts.Cancel();
 
         // Assert
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [R]IGHT: Start/Stop don't do anything but must return completed tasks

@@ -211,7 +211,7 @@ public class WindowsServiceMonitorTests
         cts.Cancel();
 
         // Assert
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [R]IGHT: StartAsync calls Start and Refresh until Running
@@ -254,7 +254,7 @@ public class WindowsServiceMonitorTests
         // Assert
         Assert.False(completedTooEarly);
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task);
+        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("'TestService'", ex.Message);
         Assert.Contains("30 seconds", ex.Message);
         Assert.Contains(finalStatus, ex.Message);
@@ -275,7 +275,7 @@ public class WindowsServiceMonitorTests
         cts.Cancel();
 
         // Assert
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [R]IGHT: A paused service still uses its ports and files, so it has to be stopped as well
@@ -291,7 +291,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(["Stop (Paused)"], service.Requests);
         Assert.Equal(ServiceControllerStatus.Stopped, service.Status);
     }
@@ -309,7 +309,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(["Continue (Paused)"], service.Requests);
         Assert.Equal(ServiceControllerStatus.Running, service.Status);
     }
@@ -339,7 +339,7 @@ public class WindowsServiceMonitorTests
         Assert.Equal((0, false), (requestsDuringChange, completedDuringChange));
         Assert.False(completedBeforeResult);
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal([expectedRequest], service.Requests);
     }
 
@@ -362,7 +362,7 @@ public class WindowsServiceMonitorTests
         // Assert
         Assert.False(completedDuringChange);
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(service.Requests);
     }
 
@@ -380,7 +380,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Empty(service.Requests);
     }
 
@@ -405,7 +405,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task);
+        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains(change.ToString(), ex.Message);
         Assert.Empty(service.Requests);
     }
@@ -426,7 +426,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        await task;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ServiceControllerStatus.Stopped, service.Status);
     }
 
@@ -443,7 +443,7 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => task);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("'TestService' stopped again", ex.Message);
     }
 

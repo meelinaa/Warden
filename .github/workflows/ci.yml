@@ -15,6 +15,7 @@ jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false # Always show the results of both systems
       matrix:
@@ -46,8 +47,9 @@ jobs:
       - name: Build (Release)
         run: dotnet build Warden.slnx -c Release --no-restore
 
+      # If a test hangs for 2 minutes, the run ends and shows its name.
       - name: Run Tests & Code Coverage
-        run: dotnet test Warden.slnx -c Release --no-build --verbosity normal --settings tests/coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory TestResults
+        run: dotnet test Warden.slnx -c Release --no-build --verbosity normal --blame-hang-timeout 2m --blame-hang-dump-type none --settings tests/coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory TestResults
 
       # Merges the reports of both test projects. Fails if the tests cover less than 95 % of the lines.
       - name: Check Code Coverage
@@ -75,6 +77,7 @@ jobs:
   demo:
     name: Demo (End-to-End Test)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
@@ -86,6 +89,7 @@ jobs:
   lint:
     name: Lint & Format Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
@@ -105,6 +109,7 @@ jobs:
   security:
     name: Security Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository

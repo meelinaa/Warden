@@ -205,7 +205,7 @@ public class DockerServiceMonitorTests
         // Assert
         Assert.False(completedTooEarly);
         Assert.True(task.IsCompleted);
-        Assert.Equal(HealthStatus.Crashed, await task);
+        Assert.Equal(HealthStatus.Crashed, await task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [E]RROR: When Warden is stopping, it does not wait for Docker. This is not a failed check.
@@ -225,7 +225,7 @@ public class DockerServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
@@ -335,7 +335,7 @@ public class DockerServiceMonitorTests
         // Assert
         Assert.False(completedTooEarly);
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("test-container", ex.Message);
         Assert.Contains($"no answer from Docker within {expectedLimitSeconds} seconds", ex.Message);
     }
@@ -396,7 +396,7 @@ public class DockerServiceMonitorTests
         // Assert
         Assert.False(completedTooEarly);
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("no answer from Docker within 30 seconds", ex.Message);
     }
 
@@ -416,7 +416,7 @@ public class DockerServiceMonitorTests
 
         // Assert
         Assert.True(task.IsCompleted);
-        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("no answer from Docker within 30 seconds", ex.Message);
     }
 
