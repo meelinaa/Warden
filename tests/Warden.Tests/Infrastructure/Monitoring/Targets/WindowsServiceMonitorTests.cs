@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using System.ComponentModel;
 using System.ServiceProcess;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
@@ -317,6 +318,27 @@ public class WindowsServiceMonitorTests
         Assert.True(task.IsCompleted);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => task);
         Assert.Contains("'TestService' stopped again", ex.Message);
+    }
+
+    // [E]RROR: Windows only names the reason in the inner exception, but the alert has to show it
+    [Theory]
+    [InlineData("start", ServiceControllerStatus.Stopped, "Cannot start service 'TestService' on computer '.'.")]
+    [InlineData("stop", ServiceControllerStatus.Running, "Cannot stop 'TestService' service on computer '.'.")]
+    public async Task Operation_NamesReason_WhenWindowsRejectsRequest(string operation, ServiceControllerStatus status, string windowsMessage)
+    {
+        // Arrange
+        var error = new InvalidOperationException(windowsMessage, new Win32Exception(5, "Access is denied."));
+        _controllerMock.Setup(c => c.Status).Returns(status);
+        _controllerMock.Setup(c => c.Start()).Throws(error);
+        _controllerMock.Setup(c => c.Stop()).Throws(error);
+
+        // Act
+        var ex = await Record.ExceptionAsync(() => operation == "start" ? _sut.StartAsync() : _sut.StopAsync());
+
+        // Assert
+        Assert.NotNull(ex);
+        Assert.Equal($"{windowsMessage} Access is denied.", ex.Message);
+        Assert.Same(error, ex.InnerException);
     }
 
     // [R]IGHT: StopAsync calls Stop and Refresh until Stopped

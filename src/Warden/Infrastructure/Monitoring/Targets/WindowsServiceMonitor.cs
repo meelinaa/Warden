@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.ServiceProcess;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.WindowsServices;
@@ -96,6 +97,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         catch (Exception ex)
         {
             _logger.LogError(ex, "An error occurred while starting the service {ServiceName}.", _serviceName);
+            ThrowWithReasonIfKnown(ex);
             throw;
         }
     }
@@ -126,8 +128,19 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         catch (Exception ex)
         {
             _logger.LogError(ex, "An error occurred while stopping the service {ServiceName}.", _serviceName);
+            ThrowWithReasonIfKnown(ex);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Adds the reason to errors like "Cannot start service", for example "Access is denied".
+    /// ServiceController only names it in the inner exception, so alerts would not show it.
+    /// </summary>
+    private static void ThrowWithReasonIfKnown(Exception error)
+    {
+        if (error.InnerException is Win32Exception reason)
+            throw new InvalidOperationException($"{error.Message} {reason.Message}", error);
     }
 
     /// <summary>
