@@ -413,6 +413,32 @@ public class PairAlertsTests
         Assert.Equal(["second", "", "Time: 2026-11-29 18:00:30 +00:00"], _emails[1].Message.Split(Environment.NewLine));
     }
 
+    // [B]OUNDARY: A new alert during a failing attempt must not be missed either. Its pause would only begin afterwards.
+    [Fact]
+    public async Task SendAsync_RetriesAtOnce_WhenThereIsNewAlertDuringAttempt()
+    {
+        // Arrange: The first attempt fails when the test allows it
+        var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Returns(() =>
+            {
+                _emails.Add((Crashed, ""));
+                return Interlocked.Increment(ref attempts) == 1 ? firstAttempt.Task : Task.CompletedTask;
+            });
+        var sut = CreateAlerts();
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => Volatile.Read(ref attempts) == 1);
+
+        // Act
+        await sut.SendAsync(Recovered, "");
+        firstAttempt.SetException(new IOException("SMTP down"));
+
+        // Assert: The clock has not moved, so there was no pause
+        Assert.Equal([Crashed, Crashed, Recovered], await GetSubjectsAsync(sut));
+    }
+
     // [B]OUNDARY: After 24 hours, Warden gives up on an email. The next ones are still sent.
     [Fact]
     public async Task SendAsync_GivesUp_After24Hours()

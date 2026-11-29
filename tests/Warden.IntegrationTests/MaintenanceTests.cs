@@ -11,6 +11,7 @@ public class MaintenanceTests
     public async Task MaintenanceMode_UsesFileNextToTheApp()
     {
         // Arrange
+        using var otherFolder = new OtherCurrentFolder();
         var path = Path.Combine(AppContext.BaseDirectory, "maintenance.txt");
         using var factory = new WardenApplicationFactory();
         var maintenanceMode = factory.Services.GetRequiredService<IMaintenanceMode>();

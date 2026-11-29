@@ -19,6 +19,7 @@ public class WardenApplicationFactory : WebApplicationFactory<Program>
     /// <inheritdoc/>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        builder.UseContentRoot(AppContext.BaseDirectory); // Like in production. By default, it would depend on the current folder.
         builder.ConfigureTestServices(services =>
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Clear()));
     }

@@ -366,6 +366,49 @@ public class WorkerTests
         Assert.Equal((HealthStatus.Stopped, HealthStatus.Running), (main.Status, fallback.Status));
     }
 
+    // [C]ROSS-CHECK: The services come first. A mail server that does not answer must not delay the stop of the main service.
+    // After 30 seconds, Warden ends without waiting any longer for its emails.
+    [Fact]
+    public async Task StopAsync_StopsMainService_BeforeWaitingForEmails()
+    {
+        // Arrange: No email is ever sent
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(new TaskCompletionSource().Task);
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.RecoveryThreshold = 1000; // The recovery takes long enough
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(main);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallback);
+        var time = new ObservableTimeProvider(DateTimeOffset.UnixEpoch);
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
+
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next check
+            return _pairManager.Get("TestPair")?.Snapshot is { State: PairState.Recovering, FallbackHealth: HealthStatus.Running };
+        });
+        await Wait.UntilAsync(() => time.Waits > 0);
+
+        // Act
+        var waitsBefore = time.Waits;
+        var stopTask = sut.StopAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => time.Waits > waitsBefore); // Now, Warden waits for its emails
+        var statusWhileWaiting = main.Status;
+
+        time.Advance(TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1));
+        await Task.Delay(50); // Enough time for an end that comes too early
+        var stoppedTooEarly = stopTask.IsCompleted;
+        time.Advance(TimeSpan.FromTicks(1));
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal((HealthStatus.Stopped, false), (statusWhileWaiting, stoppedTooEarly));
+    }
+
     // [R]IGHT: When Warden is stopped, it first sends all alerts, also those that are still being collected
     [Fact]
     public async Task StopAsync_SendsAllAlerts()

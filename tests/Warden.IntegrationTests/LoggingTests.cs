@@ -27,6 +27,7 @@ public class LoggingTests
     public void Log_IsSavedNextToTheApp()
     {
         // Arrange
+        using var otherFolder = new OtherCurrentFolder();
         var message = $"probe {Guid.NewGuid()}";
 
         // Act
@@ -98,19 +99,22 @@ public class LoggingTests
         Assert.False(logger.IsEnabled(LogLevel.Error));
     }
 
-    // [R]IGHT: The level can be changed in the configuration
-    [Fact]
-    public void Level_IsReadFromConfiguration()
+    // [R]IGHT: The level can be changed in the configuration, also to a lower one than the default of .NET
+    [Theory]
+    [InlineData("Error", LogLevel.Warning, LogLevel.Error)]
+    [InlineData("Debug", LogLevel.Trace, LogLevel.Debug)]
+    [InlineData("Verbose", LogLevel.None, LogLevel.Trace)]
+    public void Level_IsReadFromConfiguration(string level, LogLevel disabled, LogLevel enabled)
     {
         // Arrange
-        using var factory = CreateFactory(("Serilog:MinimumLevel:Default", "Error"));
+        using var factory = CreateFactory(("Serilog:MinimumLevel:Default", level));
 
         // Act
         var logger = factory.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Warden.Test");
 
         // Assert
-        Assert.False(logger.IsEnabled(LogLevel.Warning));
-        Assert.True(logger.IsEnabled(LogLevel.Error));
+        Assert.False(logger.IsEnabled(disabled));
+        Assert.True(logger.IsEnabled(enabled));
     }
 
     /// <summary>

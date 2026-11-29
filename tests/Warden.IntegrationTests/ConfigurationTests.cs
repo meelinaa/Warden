@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Warden.Application.Configuration;
+using Warden.Application.Monitoring;
 
 namespace Warden.IntegrationTests;
 
@@ -50,6 +51,34 @@ public class ConfigurationTests
         // Assert
         Assert.Equal((null, null, SmtpSecurity.Auto), (defaultSmtp.Username, defaultSmtp.Password, defaultSmtp.Security));
         Assert.Equal(("warden", "secret"), (smtp.Username, smtp.Password));
+    }
+
+    // [R]IGHT: Windows services can be used on Windows, but a Warden on another system does not start with them.
+    // Without the worker, the service of this pair is never used.
+    [Fact]
+    public void Host_OnlyAcceptsWindowsServices_OnWindows()
+    {
+        // Arrange
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.Remove(services.Single(service => service.ImplementationType == typeof(Worker)));
+            services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig
+            {
+                Name = "Shop",
+                Main = new MonitorTargetConfig { Type = "WindowsService", ServiceName = "Warden-Test-Missing" },
+                Fallback = new MonitorTargetConfig { Type = "None" }
+            }));
+        }));
+
+        // Act
+        var error = Record.Exception(() => factory.CreateClient());
+
+        // Assert
+        if (OperatingSystem.IsWindows())
+            Assert.Null(error);
+        else
+            Assert.Contains("The type WindowsService is only available on Windows.", Assert.IsType<OptionsValidationException>(error).Message);
     }
 
     // [E]RROR: The settings are checked at the start, not only when they are used
