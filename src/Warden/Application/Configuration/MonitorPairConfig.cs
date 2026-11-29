@@ -1,8 +1,10 @@
+using Warden.Domain.StateMachine;
+
 namespace Warden.Application.Configuration;
 
 /// <summary>
 /// Represents the configuration for a monitor pair.
-/// Defines the main and fallback targets and parameters like health check intervals.
+/// Defines the main and fallback targets and parameters like health check intervals and thresholds.
 /// </summary>
 public class MonitorPairConfig
 {
@@ -10,4 +12,14 @@ public class MonitorPairConfig
     public MonitorTargetConfig Main { get; set; } = new();
     public MonitorTargetConfig Fallback { get; set; } = new();
     public int HealthCheckIntervalSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// Failed checks in a row before the fallback takes over. With 1, the first failed check is enough.
+    /// </summary>
+    public int FailureThreshold { get; set; } = PairStateMachine.DefaultFailureThreshold;
+
+    /// <summary>
+    /// Successful checks in a row in Recovering before the fallback is stopped and the pair is healthy again.
+    /// </summary>
+    public int RecoveryThreshold { get; set; } = PairStateMachine.DefaultRecoveryThreshold;
 }

@@ -62,7 +62,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
 
         IMonitorTarget mainTarget = targetFactory.Create(pair.Main);
         IMonitorTarget fallbackTarget = targetFactory.Create(pair.Fallback);
-        PairStateMachine stateMachine = CreatePair(pair.Name, mainTarget, fallbackTarget);
+        PairStateMachine stateMachine = CreatePair(pair, mainTarget, fallbackTarget);
         
         pairManager.Register(pair.Name, stateMachine);
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
@@ -94,9 +94,9 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         }
     }
 
-    public PairStateMachine CreatePair(string name, IMonitorTarget main, IMonitorTarget fallback)
+    public PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback)
     {
-        var stateMachine = new PairStateMachine(name, main, fallback);
+        var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.FailureThreshold, pair.RecoveryThreshold);
 
         stateMachine.OnMainServiceCrashedAsync += (sender, message) =>
         {

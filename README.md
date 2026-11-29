@@ -51,7 +51,9 @@ Warden is driven by `appsettings.json`:
         "Type": "WindowsService",
         "ServiceName": "OrderService.Fallback"
       },
-      "HealthCheckIntervalSeconds": 5
+      "HealthCheckIntervalSeconds": 5,
+      "FailureThreshold": 3,
+      "RecoveryThreshold": 2
     },
     {
       "Name": "GooglePing",
@@ -62,13 +64,23 @@ Warden is driven by `appsettings.json`:
       "Fallback": {
         "Type": "None"
       },
-      "HealthCheckIntervalSeconds": 60
+      "HealthCheckIntervalSeconds": 60,
+      "FailureThreshold": 3,
+      "RecoveryThreshold": 2
     }
   ]
 }
 ```
 
 **Supported `Type` values:** `WindowsService`, `Docker`, `Ping`, `None`
+
+| Setting (per pair) | Default | Meaning |
+|--------------------|---------|---------|
+| `HealthCheckIntervalSeconds` | `5` | Pause between two checks in seconds (at least `1`) |
+| `FailureThreshold` | `3` | Failed checks in a row before the fallback takes over. Until then, the pair is `Degraded` and nothing is switched. With `1`, the first failed check is enough. |
+| `RecoveryThreshold` | `2` | Successful checks in a row in `Recovering` before the fallback is stopped and the pair is `Healthy` again. A single failed check sends the pair back to `FallbackActive`. |
+
+With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
 
 ---
 

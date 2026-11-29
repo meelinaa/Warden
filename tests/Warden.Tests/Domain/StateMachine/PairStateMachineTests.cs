@@ -14,7 +14,22 @@ public class PairStateMachineTests
     {
         _mainTargetMock = new Mock<IMonitorTarget>();
         _fallbackTargetMock = new Mock<IMonitorTarget>();
-        _sut = new PairStateMachine("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object);
+        _sut = CreateMachine(failureThreshold: 1, recoveryThreshold: 1); // Every check leads to a transition
+    }
+
+    private PairStateMachine CreateMachine(int failureThreshold, int recoveryThreshold)
+        => new("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object, failureThreshold, recoveryThreshold);
+
+    /// <summary>
+    /// Performs one tick for every given health status of the main target.
+    /// </summary>
+    private async Task TickAsync(PairStateMachine machine, params HealthStatus[] mainStatuses)
+    {
+        foreach (var status in mainStatuses)
+        {
+            _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(status);
+            await machine.TickAsync(CancellationToken.None);
+        }
     }
 
     // [R]IGHT: Happy Path
@@ -76,7 +91,8 @@ public class PairStateMachineTests
     {
         // Arrange
         await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
-        await _sut.FireAsync(PairTrigger.MainCrashed); // Force to FallbackActive
+        await _sut.FireAsync(PairTrigger.HealthCheckFailed); // Go to Degraded
+        await _sut.FireAsync(PairTrigger.DegradedThresholdReached); // Go to FallbackActive
 
         // Setup: Main reports Running to trigger transition to Recovering
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
@@ -96,6 +112,160 @@ public class PairStateMachineTests
         Assert.Equal(PairState.Healthy, _sut.CurrentState);
         Assert.True(recoverEventFired, "Recover event should have been fired.");
         _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be stopped once Healthy.");
+    }
+
+    // [R]IGHT: Every failed status leads to a failover
+    [Theory]
+    [InlineData(HealthStatus.Stopped)]
+    [InlineData(HealthStatus.Paused)]
+    [InlineData(HealthStatus.Crashed)]
+    public async Task TickAsync_FailsOver_ForEveryFailedStatus(HealthStatus failedStatus)
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+
+        // Act
+        await TickAsync(_sut, failedStatus);
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
+    }
+
+    // [B]OUNDARY: One failure below the threshold only degrades the pair, nothing is switched or reported
+    [Fact]
+    public async Task TickAsync_BelowFailureThreshold_OnlyDegradesPair()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 1);
+        await sut.FireAsync(PairTrigger.Initialized);
+        var alerts = 0;
+        sut.OnMainServiceCrashedAsync += (_, _) => { alerts++; return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(PairState.Degraded, sut.CurrentState);
+        Assert.Equal(0, alerts);
+        _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // [B]OUNDARY: Exactly at the threshold the pair fails over, further failures change nothing
+    [Fact]
+    public async Task TickAsync_AtFailureThreshold_FailsOverExactlyOnce()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 1);
+        await sut.FireAsync(PairTrigger.Initialized);
+        _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
+        var alerts = 0;
+        sut.OnMainServiceCrashedAsync += (_, _) => { alerts++; return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Stopped, HealthStatus.Crashed);
+        var stateAtThreshold = sut.CurrentState;
+        await TickAsync(sut, HealthStatus.Stopped, HealthStatus.Stopped);
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, stateAtThreshold);
+        Assert.Equal(PairState.FallbackActive, sut.CurrentState);
+        Assert.Equal(1, alerts);
+        _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [I]NVERSE: A successful check resets the count. Returning from Degraded is not a recovery.
+    [Fact]
+    public async Task TickAsync_SuccessfulCheckInDegraded_ResetsCountWithoutRecoveryActions()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 1);
+        await sut.FireAsync(PairTrigger.Initialized);
+        var recoveries = 0;
+        sut.OnMainServiceRecoveredAsync += (_, _) => { recoveries++; return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed, HealthStatus.Running);
+        var stateAfterSuccess = sut.CurrentState;
+        await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(PairState.Healthy, stateAfterSuccess);
+        Assert.Equal(PairState.Degraded, sut.CurrentState);
+        Assert.Equal(0, recoveries);
+        _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // [B]OUNDARY: The fallback keeps running until enough checks in a row were successful
+    [Fact]
+    public async Task TickAsync_InRecovering_WaitsForRecoveryThreshold()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 1, recoveryThreshold: 2);
+        await sut.FireAsync(PairTrigger.Initialized);
+        await TickAsync(sut, HealthStatus.Crashed); // Go to FallbackActive
+
+        // Act
+        await TickAsync(sut, HealthStatus.Running, HealthStatus.Running); // Go to Recovering, first successful check there
+        var stateBelowThreshold = sut.CurrentState;
+        _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Never);
+        await TickAsync(sut, HealthStatus.Running);
+
+        // Assert
+        Assert.Equal(PairState.Recovering, stateBelowThreshold);
+        Assert.Equal(PairState.Healthy, sut.CurrentState);
+        _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [I]NVERSE: One failure in Recovering is enough to go back, the fallback was never stopped
+    [Fact]
+    public async Task TickAsync_FailureInRecovering_ReturnsToFallbackAndRestartsCount()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 2);
+        await sut.FireAsync(PairTrigger.Initialized);
+        await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed, HealthStatus.Crashed); // Go to FallbackActive
+
+        // Act
+        await TickAsync(sut, HealthStatus.Running, HealthStatus.Running, HealthStatus.Crashed);
+        var stateAfterFailure = sut.CurrentState;
+        await TickAsync(sut, HealthStatus.Running, HealthStatus.Running); // Go to Recovering, first successful check there
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, stateAfterFailure);
+        Assert.Equal(PairState.Recovering, sut.CurrentState);
+        _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // [E]RROR: If stopping the fallback fails after a recovery, this is reported
+    [Fact]
+    public async Task TickAsync_WhenFallbackStopFailsAfterRecovery_ReportsFailure()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        _fallbackTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("access denied"));
+        var messages = new List<string>();
+        _sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed, HealthStatus.Running, HealthStatus.Running);
+
+        // Assert
+        Assert.Equal(PairState.Healthy, _sut.CurrentState);
+        Assert.Contains(messages, m => m.Contains("Failed to stop fallback") && m.Contains("access denied"));
+    }
+
+    // [B]OUNDARY: Thresholds below 1 make no sense
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-1, 1)]
+    [InlineData(1, 0)]
+    [InlineData(1, -1)]
+    public void Constructor_Throws_WhenThresholdIsBelowOne(int failureThreshold, int recoveryThreshold)
+    {
+        // Act & Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() => CreateMachine(failureThreshold, recoveryThreshold));
     }
 
     // [E]RROR: If Warden is stopped during the checks, their results must never cause a failover

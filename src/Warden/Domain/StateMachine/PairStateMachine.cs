@@ -9,9 +9,22 @@ namespace Warden.Domain.StateMachine;
 /// </summary>
 public class PairStateMachine
 {
+    /// <summary>
+    /// Failed checks in a row before the fallback takes over, unless configured otherwise.
+    /// </summary>
+    public const int DefaultFailureThreshold = 3;
+
+    /// <summary>
+    /// Successful checks in a row in Recovering before the pair is healthy again, unless configured otherwise.
+    /// </summary>
+    public const int DefaultRecoveryThreshold = 2;
+
     private readonly StateMachine<PairState, PairTrigger> _machine;
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
+    private readonly int _failureThreshold;
+    private readonly int _recoveryThreshold;
+    private readonly CheckStreak _mainChecks = new();
 
     public string Name { get; }
     public PairState CurrentState => _machine.State;
@@ -25,11 +38,22 @@ public class PairStateMachine
     /// <summary>
     /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
     /// </summary>
-    public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget)
+    /// <param name="name">The unique name of the pair.</param>
+    /// <param name="mainTarget">The target that normally does the work.</param>
+    /// <param name="fallbackTarget">The target that takes over when the main target fails.</param>
+    /// <param name="failureThreshold">Failed checks in a row before the fallback takes over.</param>
+    /// <param name="recoveryThreshold">Successful checks in a row in Recovering before the pair is healthy again.</param>
+    public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget,
+        int failureThreshold = DefaultFailureThreshold, int recoveryThreshold = DefaultRecoveryThreshold)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(failureThreshold, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(recoveryThreshold, 1);
+
         Name = name;
         _mainTarget = mainTarget;
         _fallbackTarget = fallbackTarget;
+        _failureThreshold = failureThreshold;
+        _recoveryThreshold = recoveryThreshold;
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -39,11 +63,11 @@ public class PairStateMachine
             .Permit(PairTrigger.Initialized, PairState.Healthy);
 
         // 2. Healthy: The normal state. Main service is running, everything is fine.
-        // As soon as an error is detected (Crashed or Stopped), immediately switch to fallback.
+        // A failed check only leads to Degraded, so a single hiccup never causes a failover.
         _machine.Configure(PairState.Healthy)
-            .OnEntryFromAsync(PairTrigger.HealthCheckOk, async () => 
+            .OnEntryFromAsync(PairTrigger.RecoveryConfirmed, async () =>
             {
-                // Called when transition back to Healthy from Recovering.
+                // Only called after a recovery, not when a degraded pair becomes healthy again.
                 if (OnMainServiceRecoveredAsync != null)
                 {
                     await OnMainServiceRecoveredAsync.Invoke(this, $"The main service for {Name} has recovered.");
@@ -59,10 +83,15 @@ public class PairStateMachine
                         await OnOperationFailedAsync.Invoke(this, $"Failed to stop fallback target for '{Name}' after recovery: {ex.Message}");
                 }
             })
-            .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive)
-            .Permit(PairTrigger.MainCrashed, PairState.FallbackActive);
+            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
 
-        // 3. FallbackActive: The main service has an issue.
+        // 3. Degraded: The last checks failed, but not enough of them in a row for a failover.
+        // Nothing is switched yet. A successful check brings the pair back to Healthy.
+        _machine.Configure(PairState.Degraded)
+            .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
+            .Permit(PairTrigger.DegradedThresholdReached, PairState.FallbackActive);
+
+        // 4. FallbackActive: The main service has an issue.
         // On entry, the defective main service is stopped and the fallback is spun up.
         _machine.Configure(PairState.FallbackActive)
             .OnEntryAsync(async () =>
@@ -85,18 +114,18 @@ public class PairStateMachine
             // As soon as the main service reports OK again, initiate recovery.
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
 
-        // 4. Recovering: The transitional phase. The main service is reporting back.
+        // 5. Recovering: The transitional phase. The main service is reporting back.
         // Start the main service (if not already done) and wait to see if it remains stable.
         _machine.Configure(PairState.Recovering)
             .OnEntryAsync(async () =>
             {
+                _mainChecks.Reset(); // Only checks made in this state count towards the recovery.
                 await _mainTarget.StartAsync();
             })
-            // If it remains stable after starting (next tick reports Running), go back to Healthy.
-            .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
-            // If it crashes again immediately, abort recovery and return to Fallback.
-            .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive)
-            .Permit(PairTrigger.MainCrashed, PairState.FallbackActive);
+            // If it remains stable for enough checks in a row, go back to Healthy.
+            .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
+            // A single failed check aborts the recovery. The fallback is still running.
+            .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive);
     }
 
     /// <summary>
@@ -124,20 +153,43 @@ public class PairStateMachine
         switch (status)
         {
             case HealthStatus.Running:
-                if (_machine.CanFire(PairTrigger.HealthCheckOk))
-                    await _machine.FireAsync(PairTrigger.HealthCheckOk);
+                await HandleSuccessfulCheckAsync();
                 break;
 
             case HealthStatus.Stopped:
             case HealthStatus.Paused:
-                if (_machine.CanFire(PairTrigger.HealthCheckFailed))
-                    await _machine.FireAsync(PairTrigger.HealthCheckFailed);
-                break;
-
             case HealthStatus.Crashed:
-                if (_machine.CanFire(PairTrigger.MainCrashed))
-                    await _machine.FireAsync(PairTrigger.MainCrashed);
-                break;               
+                await HandleFailedCheckAsync();
+                break;
         }
+    }
+
+    /// <summary>
+    /// Brings Degraded back to Healthy and starts the recovery in FallbackActive.
+    /// Recovering only ends after enough successful checks in a row.
+    /// </summary>
+    private async Task HandleSuccessfulCheckAsync()
+    {
+        _mainChecks.AddSuccess();
+
+        if (_machine.CanFire(PairTrigger.HealthCheckOk))
+            await _machine.FireAsync(PairTrigger.HealthCheckOk);
+        else if (_mainChecks.Successes >= _recoveryThreshold && _machine.CanFire(PairTrigger.RecoveryConfirmed))
+            await _machine.FireAsync(PairTrigger.RecoveryConfirmed);
+    }
+
+    /// <summary>
+    /// Turns Healthy into Degraded and sends Recovering straight back to FallbackActive.
+    /// Degraded only leads to a failover after enough failed checks in a row.
+    /// </summary>
+    private async Task HandleFailedCheckAsync()
+    {
+        _mainChecks.AddFailure();
+
+        if (_machine.CanFire(PairTrigger.HealthCheckFailed))
+            await _machine.FireAsync(PairTrigger.HealthCheckFailed);
+
+        if (_mainChecks.Failures >= _failureThreshold && _machine.CanFire(PairTrigger.DegradedThresholdReached))
+            await _machine.FireAsync(PairTrigger.DegradedThresholdReached);
     }
 }

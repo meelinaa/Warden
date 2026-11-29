@@ -57,18 +57,71 @@ public class WorkerTests
         var fallbackTarget = Mock.Of<IMonitorTarget>();
 
         // Act
-        var machine = _sut.CreatePair("EventTestPair", mainTarget, fallbackTarget);
+        var machine = _sut.CreatePair(new MonitorPairConfig { Name = "EventTestPair" }, mainTarget, fallbackTarget);
 
         // Trigger the internal event by firing the state machine to FallbackActive
         // We can just call FireAsync because Warden.Tests has InternalsVisibleTo
         await machine.FireAsync(PairTrigger.Initialized);
-        await machine.FireAsync(PairTrigger.MainCrashed);
+        await machine.FireAsync(PairTrigger.HealthCheckFailed);
+        await machine.FireAsync(PairTrigger.DegradedThresholdReached);
 
         // Give the fire-and-forget task a moment to execute
         await Task.Delay(100);
 
         // Assert
         _emailNotifierMock.Verify(e => e.SendAlertAsync("EventTestPair", "MAIN SERVICE CRASHED", It.IsAny<string>()), Times.Once);
+    }
+
+    // [R]IGHT: Both thresholds are taken from the configuration
+    [Fact]
+    public async Task CreatePair_UsesThresholdsFromConfiguration()
+    {
+        // Arrange
+        var mainMock = new Mock<IMonitorTarget>();
+        var pair = new MonitorPairConfig { Name = "ThresholdPair", FailureThreshold = 2, RecoveryThreshold = 3 };
+        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        async Task<PairState> TickAsync(HealthStatus mainStatus)
+        {
+            mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(mainStatus);
+            await machine.TickAsync(CancellationToken.None);
+            return machine.CurrentState;
+        }
+
+        // Act & Assert
+        Assert.Equal(PairState.Degraded, await TickAsync(HealthStatus.Crashed));
+        Assert.Equal(PairState.FallbackActive, await TickAsync(HealthStatus.Crashed));
+        Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // Enters Recovering
+        Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // 1 of 3
+        Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // 2 of 3
+        Assert.Equal(PairState.Healthy, await TickAsync(HealthStatus.Running)); // 3 of 3
+    }
+
+    // [R]IGHT: The admin is also informed about a recovery
+    [Fact]
+    public async Task CreatePair_SendsEmail_AfterRecovery()
+    {
+        // Arrange
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.SetupSequence(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HealthStatus.Crashed)
+            .ReturnsAsync(HealthStatus.Running)
+            .ReturnsAsync(HealthStatus.Running);
+        var mailSent = new TaskCompletionSource();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("RecoveryPair", "SERVICE RECOVERED", It.IsAny<string>()))
+            .Returns(() => { mailSent.TrySetResult(); return Task.CompletedTask; });
+        var pair = new MonitorPairConfig { Name = "RecoveryPair", FailureThreshold = 1, RecoveryThreshold = 1 };
+        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        // Act
+        for (var i = 0; i < 3; i++)
+            await machine.TickAsync(CancellationToken.None);
+
+        // Assert
+        await mailSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     // [E]RROR: Exception in background email task is caught and logged
@@ -83,11 +136,12 @@ public class WorkerTests
             .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
             .ThrowsAsync(new Exception("SMTP down"));
 
-        var machine = _sut.CreatePair("ExceptionTestPair", mainTarget, fallbackTarget);
+        var machine = _sut.CreatePair(new MonitorPairConfig { Name = "ExceptionTestPair" }, mainTarget, fallbackTarget);
 
         // Act - Should not throw an unhandled exception
         await machine.FireAsync(PairTrigger.Initialized);
-        await machine.FireAsync(PairTrigger.MainCrashed);
+        await machine.FireAsync(PairTrigger.HealthCheckFailed);
+        await machine.FireAsync(PairTrigger.DegradedThresholdReached);
 
         // Give the fire-and-forget task a moment to execute
         await Task.Delay(100);
