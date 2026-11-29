@@ -246,6 +246,8 @@ The default `appsettings.json` already points to `localhost:1025`, so no changes
 
 ## 📦 Deployment (Windows Service)
 
+The server needs the .NET 10 and ASP.NET Core 10 runtimes. `dotnet --list-runtimes` must show `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` with version **10.0.13 or later**. Warden also starts with older 10.0 versions, but then it loads a library with known vulnerabilities from the runtime (`System.Security.Cryptography.Pkcs`).
+
 Quick start (run as Administrator):
 
 ```powershell
@@ -375,7 +377,7 @@ Example response:
 
 - Run `sc.exe query "WardenMonitor"` to check status
 - Check Windows Event Viewer → Windows Logs → Application for .NET runtime errors
-- Ensure .NET 10 Runtime is installed: `dotnet --version`
+- Ensure the .NET 10 and ASP.NET Core 10 runtimes are installed: `dotnet --list-runtimes` (`dotnet --version` only shows the SDK)
 - Verify the `binPath` in the service registration points to the correct `.exe`
 
 ---
