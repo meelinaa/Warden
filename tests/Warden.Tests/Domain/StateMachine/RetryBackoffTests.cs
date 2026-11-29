@@ -10,7 +10,7 @@ public class RetryBackoffTests
 
     public RetryBackoffTests()
     {
-        _sut = new RetryBackoff(_time);
+        _sut = RetryBackoff.CreateUrgent(_time, attemptsWithoutPause: 2);
     }
 
     // [R]IGHT: The first attempt and the first retry are allowed at once

@@ -57,8 +57,8 @@ public class PairStateMachine
         timeProvider ??= TimeProvider.System;
         _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
         _fallbackChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
-        _fallbackStarts = new RetryBackoff(timeProvider);
-        _fallbackStops = new RetryBackoff(timeProvider);
+        _fallbackStarts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
+        _fallbackStops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
