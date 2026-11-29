@@ -104,13 +104,10 @@ public class SmtpEmailNotifierTests
                    .ThrowsAsync(new AuthenticationException("535: wrong password"));
         var sut = CreateNotifier();
 
-        // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
-
-        // Assert
+        // Act & Assert
+        await Assert.ThrowsAsync<AuthenticationException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
         VerifyConnectionAttempts(1);
         Assert.Empty(_sentMessages);
-        Assert.IsType<AuthenticationException>(Assert.Single(_logger.Entries).Exception);
     }
 
     // [E]RROR: The server has already accepted the email. If only the end of the connection fails, the email must not be sent again.
@@ -175,21 +172,19 @@ public class SmtpEmailNotifierTests
         Assert.Single(_sentMessages);
     }
 
-    // [E]RROR: After three retries, the notifier gives up
+    // [E]RROR: After three retries, the notifier gives up. The caller must learn this, otherwise the alert would be lost.
     [Fact]
-    public async Task SendAlertAsync_GivesUp_AfterThreeRetries()
+    public async Task SendAlertAsync_Throws_AfterThreeRetries()
     {
         // Arrange
         FailToConnect(100);
         var sut = CreateNotifier();
 
-        // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
-
-        // Assert
+        // Act & Assert
+        await Assert.ThrowsAsync<IOException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
         VerifyConnectionAttempts(4);
         Assert.Empty(_sentMessages);
-        Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(3, _logger.Entries.Count(e => e.Level == LogLevel.Warning)); // One for each retry
     }
 
     // [R]IGHT: The pauses become longer, so a short problem has enough time to pass

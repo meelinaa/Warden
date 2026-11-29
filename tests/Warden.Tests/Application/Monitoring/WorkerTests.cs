@@ -289,6 +289,49 @@ public class WorkerTests
         Assert.InRange(time.GetUtcNow() - time.Start, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
     }
 
+    // [R]IGHT: When Warden is stopped, it first sends all alerts, also those that are still being collected
+    [Fact]
+    public async Task StopAsync_SendsAllAlerts()
+    {
+        // Arrange: The main service fails with every third check. The last email only arrives when the test allows it.
+        var checks = 0;
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Interlocked.Increment(ref checks) % 3 == 1 ? HealthStatus.Crashed : HealthStatus.Running);
+        var summaryRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var summarySent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>()))
+            .Returns(() => { summaryRequested.TrySetResult(); return summarySent.Task; });
+
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.RecoveryThreshold = 1;
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+        var time = new FakeTimeProvider();
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next check
+            return logger.Entries.Count(e => e.Message.Contains("MAIN SERVICE CRASHED")) >= 4; // Only three are sent at once
+        });
+
+        // Act
+        var stopTask = sut.StopAsync(CancellationToken.None);
+        await summaryRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stoppedBeforeEmail = stopTask.IsCompleted;
+        summarySent.SetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(stoppedBeforeEmail);
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>()), Times.Once);
+    }
+
     // [R]IGHT: ExecuteAsync registers pairs and starts loop
     [Fact]
     public async Task ExecuteAsync_StartsLoopsAndRegistersPairs()

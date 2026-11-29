@@ -91,7 +91,7 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                 case "AUTH": // "AUTH PLAIN", followed by the user name and the password in Base64
                     var login = Encoding.UTF8.GetString(Convert.FromBase64String(line.Split(' ')[2])).Split('\0');
                     Received.Enqueue($"{prefix}LOGIN {login[1]} {login[2]}");
-                    await WriteLineAsync(stream, login[2] == "wrong" ? "535 wrong password" : "235 accepted", ct);
+                    await WriteLineAsync(stream, login[2].StartsWith("wrong") ? "535 rejected" : "235 accepted", ct);
                     break;
 
                 case "DATA":

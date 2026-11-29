@@ -227,7 +227,7 @@ sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto
 sc.exe start "WardenMonitor"
 ```
 
-If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. This can take up to 3 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
+If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. It also sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
 
 ---
 
@@ -368,6 +368,7 @@ Example response:
 - Polly retries (2s + 4s + 8s) would block the monitoring tick for up to 14s if awaited
 - `Task.Run` decouples SMTP dispatch from the health-check cycle; failures still reach the logger
 - The emails of a pair are sent one after another, so they arrive in the right order
+- When Warden is stopped, it waits up to 30 seconds for emails that are still being sent
 
 **Dedicated timeout token for Docker operations**
 - The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`

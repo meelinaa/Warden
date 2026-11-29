@@ -1,7 +1,11 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Warden.Application.Configuration;
 using Warden.Application.Notifications;
+using Warden.Infrastructure.Notifications;
 using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Application.Notifications;
@@ -270,6 +274,82 @@ public class PairAlertsTests
         // Assert
         Assert.Equal((true, true, 0), completedBeforeFirstEmail);
         Assert.Equal([Crashed, Recovered], await GetSubjectsAsync(sut));
+    }
+
+    // [R]IGHT: When Warden is stopped, alerts that are still being collected are not lost
+    [Fact]
+    public async Task FlushAsync_SendsCollectedAlerts()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        await SendAsync(sut, Crashed, times: 5);
+
+        // Act
+        await sut.FlushAsync(TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal([Crashed, Crashed, Crashed, Summary], _emails.Select(email => email.Subject));
+        Assert.Contains("- 2 x MAIN SERVICE CRASHED", _emails[3].Message);
+    }
+
+    // [B]OUNDARY: Warden waits for its emails, but a mail server that does not answer must not prevent the end
+    [Fact]
+    public async Task FlushAsync_WaitsForEmails_UntilLimit()
+    {
+        // Arrange: The mail server does not answer
+        SynchronizationContext.SetSynchronizationContext(null);
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Returns(new TaskCompletionSource().Task);
+        var sut = CreateAlerts();
+        await sut.SendAsync(Crashed, "");
+
+        // Act
+        var flush = sut.FlushAsync(TimeSpan.FromSeconds(30));
+        _time.Advance(TimeSpan.FromSeconds(30) - Tick);
+        var completedBeforeLimit = flush.IsCompleted;
+        _time.Advance(Tick);
+        await flush.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.False(completedBeforeLimit);
+        var error = Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal("Warden has been stopped before all emails for pair 'TestPair' were sent. The log contains all alerts.", error.Message);
+    }
+
+    // [I]NVERSE: Without emails, Warden does not wait, and nothing is sent or logged
+    [Fact]
+    public async Task FlushAsync_DoesNothing_WithoutEmails()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+
+        // Act
+        var flush = sut.FlushAsync(TimeSpan.FromSeconds(30));
+
+        // Assert
+        Assert.True(flush.IsCompletedSuccessfully);
+        Assert.Empty(await GetSubjectsAsync(sut));
+        Assert.Empty(_logger.Entries);
+    }
+
+    // [C]ROSS-CHECK: The real notifier reports when it gives up, so the entry that the README describes really appears
+    [Fact]
+    public async Task SendAsync_LogsError_WhenRealNotifierGivesUp()
+    {
+        // Arrange
+        var notifier = new SmtpEmailNotifier(Options.Create(new MonitorSettings()), NullLogger<SmtpEmailNotifier>.Instance,
+            () => throw new IOException("SMTP down"), _ => TimeSpan.Zero);
+        var sut = new PairAlerts("TestPair", Cooldown, notifier, _logger, _time);
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => _logger.Entries.Any(e => e.Level == LogLevel.Error));
+
+        // Assert
+        var error = Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
+        Assert.StartsWith("Background email send failed for pair 'TestPair'", error.Message);
+        Assert.Equal("SMTP down", error.Exception?.Message);
     }
 
     // [E]RROR: If an email cannot be sent, this is logged and the next ones are still sent

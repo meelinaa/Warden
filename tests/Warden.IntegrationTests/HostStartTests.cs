@@ -52,6 +52,7 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
     }
 
     // [E]RROR: When Warden is stopped, a running failover must be completed. Windows services can need up to 3 minutes for it.
+    // After that, Warden needs up to 30 seconds to send its emails.
     // With the default of 30 seconds, possibly neither the main service nor the fallback would be running.
     [Fact]
     public void Host_WaitsLongEnoughForRunningFailover()
@@ -60,7 +61,7 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
         var options = factory.Services.GetRequiredService<IOptions<HostOptions>>().Value;
 
         // Assert
-        Assert.Equal(TimeSpan.FromMinutes(3), options.ShutdownTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(4), options.ShutdownTimeout);
     }
 
     // [R]IGHT: Docker has a different address on Windows and Linux

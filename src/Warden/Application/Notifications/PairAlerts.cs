@@ -45,9 +45,31 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     /// </summary>
     public void SendDueSummary()
     {
-        if (_collectedAlerts.Count == 0 || timeProvider.GetElapsedTime(_collectedAlerts[0].Timestamp) < cooldown)
-            return;
+        if (_collectedAlerts.Count > 0 && timeProvider.GetElapsedTime(_collectedAlerts[0].Timestamp) >= cooldown)
+            SendSummary();
+    }
 
+    /// <summary>
+    /// Sends the collected alerts at once and waits until all emails have been sent or have failed, but not longer than the limit.
+    /// Has to be called when Warden is stopped. Otherwise, these alerts would be lost.
+    /// </summary>
+    public async Task FlushAsync(TimeSpan limit)
+    {
+        if (_collectedAlerts.Count > 0)
+            SendSummary();
+
+        try
+        {
+            await PendingEmails.WaitAsync(limit, timeProvider);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogError("Warden has been stopped before all emails for pair '{PairName}' were sent. The log contains all alerts.", pairName);
+        }
+    }
+
+    private void SendSummary()
+    {
         SendEmail("REPEATED ALERTS", CreateSummary());
 
         // If these alerts go on, they are collected again instead of being sent at once.

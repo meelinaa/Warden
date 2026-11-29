@@ -59,33 +59,27 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// <summary>
     /// Asynchronously sends an email alert using the configured SMTP settings.
     /// Retries automatically on failure according to the configured Polly policy.
+    /// If the last retry fails as well, its error is thrown, so the caller knows that the alert has not been sent.
     /// </summary>
     public async Task SendAlertAsync(string pairName, string subject, string message)
     {
         SmtpSettings smtpConfig = _options.Value.Smtp;
 
-        try
+        await _retryPolicy.ExecuteAsync(async () =>
         {
-            await _retryPolicy.ExecuteAsync(async () =>
+            MimeMessage email = new();
+            email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
+            email.To.Add(new MailboxAddress("Admin", smtpConfig.ToEmail));
+            email.Subject = $"[Warden] {pairName}: {subject}";
+
+            email.Body = new TextPart(MimeKit.Text.TextFormat.Plain)
             {
-                MimeMessage email = new();
-                email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
-                email.To.Add(new MailboxAddress("Admin", smtpConfig.ToEmail));
-                email.Subject = $"[Warden] {pairName}: {subject}";
+                Text = message
+            };
 
-                email.Body = new TextPart(MimeKit.Text.TextFormat.Plain)
-                {
-                    Text = message
-                };
-
-                await SendAsync(email, smtpConfig);
-                _logger.LogInformation("Email alert sent successfully for pair {PairName}", pairName);
-            });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to send email alert for pair {PairName} after 3 retries", pairName);
-        }
+            await SendAsync(email, smtpConfig);
+            _logger.LogInformation("Email alert sent successfully for pair {PairName}", pairName);
+        });
     }
 
     /// <exception cref="TimeoutException">The attempt took too long.</exception>

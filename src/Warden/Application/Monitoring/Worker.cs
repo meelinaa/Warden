@@ -15,6 +15,11 @@ namespace Warden.Application.Monitoring;
 public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, IMonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier,
     TimeProvider? timeProvider = null) : BackgroundService
 {
+    /// <summary>
+    /// How long Warden waits for its emails when it is stopped. This is part of the ShutdownTimeout in Program.cs.
+    /// </summary>
+    private static readonly TimeSpan EmailTimeout = TimeSpan.FromSeconds(30);
+
     private readonly ILogger<Worker> _logger = logger;
     private readonly IEmailNotifier _emailNotifier = emailNotifier;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -98,6 +103,8 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
                 break;
             }
         }
+
+        await alerts.FlushAsync(EmailTimeout);
     }
 
     public PairAlerts CreateAlerts(string pairName)

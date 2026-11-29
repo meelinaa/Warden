@@ -1,6 +1,5 @@
 using MailKit.Net.Smtp;
 using MailKit.Security;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warden.Application.Configuration;
 using Warden.Infrastructure.Notifications;
@@ -15,8 +14,11 @@ public class SmtpEmailNotifierServerTests
 {
     private readonly CapturingLogger<SmtpEmailNotifier> _logger = new();
 
+    /// <summary>
+    /// Sends an alert and returns everything that the server has received, and the error if the alert could not be sent.
+    /// </summary>
     /// <param name="trustsCertificate">True if the client accepts the certificate of the test server, as if it were valid.</param>
-    private async Task<string[]> SendAlertAsync(FakeSmtpServer server, SmtpSecurity security, string? username = null, string? password = null,
+    private async Task<(string[] Received, Exception? Error)> SendAlertAsync(FakeSmtpServer server, SmtpSecurity security, string? username = null, string? password = null,
         bool trustsCertificate = false)
     {
         var settings = new MonitorSettings
@@ -29,8 +31,8 @@ public class SmtpEmailNotifierServerTests
         };
         var sut = new SmtpEmailNotifier(Options.Create(settings), _logger, createClient, _ => TimeSpan.Zero);
 
-        await sut.SendAlertAsync("TestPair", "Subject", "Body").WaitAsync(TimeSpan.FromSeconds(10));
-        return [.. server.Received];
+        var error = await Record.ExceptionAsync(() => sut.SendAlertAsync("TestPair", "Subject", "Body").WaitAsync(TimeSpan.FromSeconds(10)));
+        return ([.. server.Received], error);
     }
 
     // [R]IGHT: The password and the email are only sent after the connection has been encrypted
@@ -44,9 +46,10 @@ public class SmtpEmailNotifierServerTests
         await using var server = new FakeSmtpServer(encryptsOnConnect: encryptsOnConnect);
 
         // Act
-        var received = await SendAlertAsync(server, security, "warden", "pässword", trustsCertificate: true);
+        var (received, error) = await SendAlertAsync(server, security, "warden", "pässword", trustsCertificate: true);
 
         // Assert
+        Assert.Null(error);
         string[] expectedStart = encryptsOnConnect ? ["TLS: EHLO"] : ["EHLO", "STARTTLS", "TLS: EHLO"];
         Assert.Equal([.. expectedStart, "TLS: LOGIN warden pässword"], received[..^1]);
         Assert.StartsWith("TLS: EMAIL ", received[^1]);
@@ -65,11 +68,11 @@ public class SmtpEmailNotifierServerTests
         await using var server = new FakeSmtpServer(encryptsOnConnect: encryptsOnConnect);
 
         // Act
-        var received = await SendAlertAsync(server, security, "warden", "secret");
+        var (received, error) = await SendAlertAsync(server, security, "warden", "secret");
 
         // Assert
         Assert.DoesNotContain(received, entry => entry.Contains("LOGIN") || entry.Contains("EMAIL"));
-        Assert.IsType<SslHandshakeException>(_logger.Entries.Last(e => e.Level == LogLevel.Error).Exception);
+        Assert.IsType<SslHandshakeException>(error);
     }
 
     // [E]RROR: With Auto, the connection may not be encrypted. Then, the password must not be sent.
@@ -80,11 +83,11 @@ public class SmtpEmailNotifierServerTests
         await using var server = new FakeSmtpServer(offersStartTls: false);
 
         // Act
-        var received = await SendAlertAsync(server, SmtpSecurity.Auto, "warden", "secret");
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, "warden", "secret");
 
         // Assert
         Assert.DoesNotContain(received, entry => entry.Contains("LOGIN") || entry.Contains("EMAIL"));
-        Assert.Contains("does not support encryption", _logger.Entries.Last(e => e.Level == LogLevel.Error).Exception?.Message);
+        Assert.Contains("does not support encryption", error?.Message);
     }
 
     // [E]RROR: With StartTls, the email is never sent without encryption, even if there is no password
@@ -95,11 +98,11 @@ public class SmtpEmailNotifierServerTests
         await using var server = new FakeSmtpServer(offersStartTls: false);
 
         // Act
-        var received = await SendAlertAsync(server, SmtpSecurity.StartTls);
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.StartTls);
 
         // Assert
         Assert.DoesNotContain(received, entry => entry.Contains("EMAIL"));
-        Assert.IsType<NotSupportedException>(_logger.Entries.Last(e => e.Level == LogLevel.Error).Exception);
+        Assert.IsType<NotSupportedException>(error);
     }
 
     // [B]OUNDARY: A local mail server like MailHog works without encryption and without a login.
@@ -113,29 +116,30 @@ public class SmtpEmailNotifierServerTests
         await using var server = new FakeSmtpServer(offersStartTls);
 
         // Act
-        var received = await SendAlertAsync(server, security);
+        var (received, error) = await SendAlertAsync(server, security);
 
         // Assert
+        Assert.Null(error);
         Assert.Equal("EHLO", received[0]);
         Assert.StartsWith("EMAIL ", received[1]);
         Assert.Equal(2, received.Length);
     }
 
-    // [E]RROR: The server rejects the login. The log names the reason, but not the password.
+    // [E]RROR: The server rejects the login. The error names the reason, but neither the error nor the log contains the password.
     [Fact]
-    public async Task SendAlertAsync_LogsRejectedLogin_WithoutPassword()
+    public async Task SendAlertAsync_ReportsRejectedLogin_WithoutPassword()
     {
         // Arrange
         await using var server = new FakeSmtpServer();
 
         // Act
-        var received = await SendAlertAsync(server, SmtpSecurity.StartTls, "warden", "wrong", trustsCertificate: true);
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.StartTls, "warden", "wrong-secret", trustsCertificate: true);
 
         // Assert
-        Assert.Single(received, "TLS: LOGIN warden wrong");
+        Assert.Single(received, "TLS: LOGIN warden wrong-secret");
         Assert.DoesNotContain(received, entry => entry.Contains("EMAIL"));
-        var entry = Assert.Single(_logger.Entries);
-        Assert.IsType<AuthenticationException>(entry.Exception);
-        Assert.Equal("535: wrong password", entry.Exception.Message);
+        Assert.Equal("535: rejected", Assert.IsType<AuthenticationException>(error).Message);
+        Assert.DoesNotContain("wrong-secret", error.ToString());
+        Assert.Empty(_logger.Entries);
     }
 }
