@@ -4,6 +4,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Warden.Application.Configuration;
 
+// All tests start Warden in the same folder. At the same time, they would disturb each other, because they share
+// maintenance.txt and the log files. Serilog writes no log if too many hosts open its files at once.
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Warden.IntegrationTests;
 
 /// <summary>
