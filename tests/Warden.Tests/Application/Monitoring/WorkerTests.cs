@@ -231,7 +231,7 @@ public class WorkerTests
 
         // Act
         await sut.StartAsync(CancellationToken.None);
-        await handler.RequestReceived.WaitAsync(TimeSpan.FromSeconds(5));
+        await handler.WaitForRequestAsync();
         await sut.StopAsync(CancellationToken.None);
 
         // Assert
@@ -307,26 +307,37 @@ public class WorkerTests
         await Assert.ThrowsAsync<NotSupportedException>(() => _sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
-    // [E]RROR: An error during a check is logged and does not end the monitoring
+    // [E]RROR: An unexpected error in a tick is logged and does not end the monitoring
     [Fact]
-    public async Task ExecuteAsync_KeepsMonitoring_AfterErrorInCheck()
+    public async Task ExecuteAsync_LogsErrorAndKeepsMonitoring_WhenTickFails()
     {
-        // Arrange
+        // Arrange: After a failover, the main target is healthy again, but starting it for the recovery fails.
+        // The state machine does not handle this error, so it reaches the worker.
         var checks = 0;
         var mainMock = new Mock<IMonitorTarget>();
         mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => Interlocked.Increment(ref checks) == 1 ? throw new InvalidOperationException("first check fails") : HealthStatus.Running);
+            .ReturnsAsync(() => Interlocked.Increment(ref checks) == 1 ? HealthStatus.Crashed : HealthStatus.Running);
+        mainMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("start failed"));
+
         var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.RecoveryThreshold = 1;
         _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
-        await Wait.UntilAsync(() => _pairManager.Get("TestPair")?.LastMainHealth == HealthStatus.Running);
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => logger.Entries.Any(e => e.Level == LogLevel.Error));
+        await Wait.UntilAsync(() => _pairManager.Get("TestPair")!.CurrentState == PairState.Healthy);
 
         // Assert
-        Assert.True(checks >= 2);
+        var entry = Assert.Single(logger.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Contains("TestPair", entry.Message);
+        Assert.Equal("start failed", entry.Exception?.Message);
+        Assert.False(sut.ExecuteTask!.IsCompleted);
 
-        await _sut.StopAsync(CancellationToken.None);
+        await sut.StopAsync(CancellationToken.None);
     }
 }

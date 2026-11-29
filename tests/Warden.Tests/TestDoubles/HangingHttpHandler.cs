@@ -8,9 +8,9 @@ public sealed class HangingHttpHandler : HttpMessageHandler
     private readonly TaskCompletionSource _requestReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Completes as soon as the first request has arrived.
+    /// Waits until the first request has arrived. Without a request, the test fails instead of waiting forever.
     /// </summary>
-    public Task RequestReceived => _requestReceived.Task;
+    public Task WaitForRequestAsync() => _requestReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {

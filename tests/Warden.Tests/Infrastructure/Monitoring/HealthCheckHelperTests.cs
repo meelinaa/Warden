@@ -123,7 +123,7 @@ public class HealthCheckHelperTests
 
         // Act
         var check = HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", httpClient, cts.Token);
-        await handler.RequestReceived;
+        await handler.WaitForRequestAsync();
         cts.Cancel();
 
         // Assert

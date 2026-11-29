@@ -120,7 +120,7 @@ public class HttpPingMonitorTests
 
         // Act
         var check = sut.CheckHealthAsync(cts.Token);
-        await handler.RequestReceived;
+        await handler.WaitForRequestAsync();
         cts.Cancel();
 
         // Assert
