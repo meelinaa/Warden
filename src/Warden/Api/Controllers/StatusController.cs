@@ -22,16 +22,7 @@ public class StatusController(PairManager pairManager) : ControllerBase
     [ProducesResponseType(typeof(IEnumerable<PairStatusDto>), StatusCodes.Status200OK)]
     public ActionResult<IEnumerable<PairStatusDto>> GetAll()
     {
-        IEnumerable<PairStatusDto> result = pairManager
-            .GetAll()
-            .Select(m => new PairStatusDto(
-                m.Name,
-                m.CurrentState.ToString(),
-                m.LastMainHealth?.ToString(),
-                m.LastFallbackHealth?.ToString()
-            ));
-
-        return Ok(result);
+        return Ok(pairManager.GetAll().Select(ToDto));
     }
 
     /// <summary>
@@ -49,11 +40,18 @@ public class StatusController(PairManager pairManager) : ControllerBase
         if (machine is null)
             return NotFound($"No monitor pair with name '{name}' found.");
 
-        return Ok(new PairStatusDto(
+        return Ok(ToDto(machine));
+    }
+
+    private static PairStatusDto ToDto(PairStateMachine machine)
+    {
+        PairSnapshot snapshot = machine.Snapshot; // Only read once, so all values belong together.
+
+        return new PairStatusDto(
             machine.Name,
-            machine.CurrentState.ToString(),
-            machine.LastMainHealth?.ToString(),
-            machine.LastFallbackHealth?.ToString()
-        ));
+            snapshot.State.ToString(),
+            snapshot.MainHealth?.ToString(),
+            snapshot.FallbackHealth?.ToString()
+        );
     }
 }

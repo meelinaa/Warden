@@ -34,6 +34,16 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     /// </summary>
     public Exception? DependentsError { get; set; }
 
+    /// <summary>
+    /// Is called before every health check.
+    /// </summary>
+    public Action? OnCheck { get; set; }
+
+    /// <summary>
+    /// Is called before every start.
+    /// </summary>
+    public Action? OnStart { get; set; }
+
     public bool IsObserveOnly { get; set; }
 
     public int Starts { get; private set; }
@@ -42,6 +52,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
 
     public Task StartAsync(CancellationToken ct = default)
     {
+        OnStart?.Invoke();
         Starts++;
         if (StartError is not null)
             return Task.FromException(StartError);
@@ -66,5 +77,9 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
         return DependentsError is null ? Task.CompletedTask : Task.FromException(DependentsError);
     }
 
-    public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default) => Task.FromResult(Status);
+    public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
+    {
+        OnCheck?.Invoke();
+        return Task.FromResult(Status);
+    }
 }

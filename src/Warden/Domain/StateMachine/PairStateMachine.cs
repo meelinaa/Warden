@@ -19,11 +19,21 @@ public class PairStateMachine
     private bool _recoveryStartedByWarden;
     private bool _recoveryFailureReported;
     private Exception? _mainStartError;
+    private HealthStatus? _mainHealth;
+    private HealthStatus? _fallbackHealth;
+    private PairSnapshot _snapshot;
 
     public string Name { get; }
-    public PairState CurrentState => _machine.State;
-    public HealthStatus? LastMainHealth { get; private set; }
-    public HealthStatus? LastFallbackHealth { get; private set; }
+
+    /// <summary>
+    /// The current status. Other threads may read it at any time, for example the API.
+    /// Whoever needs several values has to take them from the same snapshot, because it may be replaced in between.
+    /// </summary>
+    public PairSnapshot Snapshot => Volatile.Read(ref _snapshot);
+
+    public PairState CurrentState => Snapshot.State;
+    public HealthStatus? LastMainHealth => Snapshot.MainHealth;
+    public HealthStatus? LastFallbackHealth => Snapshot.FallbackHealth;
 
     public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
     public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
@@ -67,6 +77,10 @@ public class PairStateMachine
         };
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
+        _snapshot = CreateSnapshot();
+
+        // This happens before the actions of the new state, so a long failover is visible from the beginning.
+        _machine.OnTransitioned(_ => UpdateSnapshot());
 
         // 1. Startup: Clean entry point. 
         // The worker fires "Initialized" to officially start monitoring.
@@ -122,14 +136,12 @@ public class PairStateMachine
     public async Task TickAsync(CancellationToken ct)
     {
         HealthStatus status = await CheckAsync(_mainTarget, "main", ct);
-        LastMainHealth = status;
-
         HealthStatus fallbackStatus = await CheckAsync(_fallbackTarget, "fallback", ct);
-        LastFallbackHealth = fallbackStatus;
 
         // Safety net: results from the moment Warden is stopping must never cause a failover.
         ct.ThrowIfCancellationRequested();
 
+        (_mainHealth, _fallbackHealth) = (status, fallbackStatus);
         PairState previousState = _machine.State;
         CheckResult mainResult = _mainChecks.Add(status);
 
@@ -143,6 +155,8 @@ public class PairStateMachine
                 await HandleFailedCheckAsync();
                 break;
         }
+
+        UpdateSnapshot();
 
         // After a switch, the status of the fallback is out of date.
         if (_machine.State != previousState)
@@ -159,6 +173,10 @@ public class PairStateMachine
                 break;
         }
     }
+
+    private void UpdateSnapshot() => Volatile.Write(ref _snapshot, CreateSnapshot());
+
+    private PairSnapshot CreateSnapshot() => new(_machine.State, _mainHealth, _fallbackHealth);
 
     /// <summary>
     /// True after enough successful checks of the main service in a row.
@@ -240,7 +258,7 @@ public class PairStateMachine
     private async Task FailOverAsync()
     {
         await TryAsync("stop main target", () => _mainTarget.StopAsync());
-        Exception? fallbackError = await _fallback.StartForFailoverAsync(LastFallbackHealth);
+        Exception? fallbackError = await _fallback.StartForFailoverAsync(_fallbackHealth);
 
         _recoverySchedule.RegisterFailure();
         _recoveryFailureReported = false;
@@ -273,7 +291,7 @@ public class PairStateMachine
     private async Task AbortRecoveryAsync()
     {
         string reason = _mainStartError is null
-            ? $"It is not healthy (status: {LastMainHealth})."
+            ? $"It is not healthy (status: {_mainHealth})."
             : $"It could not be started ({_mainStartError.Message}).";
 
         await TryAsync("stop main target", () => _mainTarget.StopAsync());
