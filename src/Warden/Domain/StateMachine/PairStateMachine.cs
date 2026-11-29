@@ -288,9 +288,6 @@ public class PairStateMachine
     {
         _mainChecks.Reset();
         _recoverySchedule = new RecoverySchedule(_timeProvider, _policy.RecoveryDelay);
-        _recoveryStartedByWarden = false;
-        _recoveryFailureReported = false;
-        _mainStartError = null;
         _fallback = new FallbackController(Name, _fallbackTarget, _policy, _timeProvider, TryAsync)
         {
             OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
