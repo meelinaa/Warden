@@ -7,6 +7,11 @@ namespace Warden.Domain.Monitoring;
 public interface IMonitorTarget
 {
     /// <summary>
+    /// True if Warden can only check the target, but neither start nor stop it.
+    /// </summary>
+    bool IsObserveOnly => false;
+
+    /// <summary>
     /// Starts the target.
     /// </summary>
     Task StartAsync(CancellationToken ct = default);

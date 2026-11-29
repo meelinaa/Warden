@@ -19,6 +19,8 @@ public abstract class PairSimulation
     protected readonly List<string> _crashes = [];
     protected readonly List<string> _failures = [];
     protected readonly List<string> _recoveries = [];
+    protected readonly List<string> _fallbackStops = [];
+    protected readonly List<string> _failedFallbackStops = [];
     protected readonly List<string> _failedOperations = [];
 
     protected TimeSpan Elapsed => _time.GetUtcNow() - _time.Start;
@@ -29,6 +31,8 @@ public abstract class PairSimulation
         machine.OnMainServiceCrashedAsync += Record(_crashes);
         machine.OnFallbackFailedAsync += Record(_failures);
         machine.OnFallbackRecoveredAsync += Record(_recoveries);
+        machine.OnFallbackStoppedAsync += Record(_fallbackStops);
+        machine.OnFallbackStopFailedAsync += Record(_failedFallbackStops);
         machine.OnOperationFailedAsync += Record(_failedOperations);
         await machine.FireAsync(PairTrigger.Initialized);
         return machine;

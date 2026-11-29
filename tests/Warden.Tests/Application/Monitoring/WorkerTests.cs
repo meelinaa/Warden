@@ -150,6 +150,30 @@ public class WorkerTests
         Assert.Equal(["FALLBACK FAILED", "FALLBACK RECOVERED", "MAIN SERVICE CRASHED"], subjects.Order());
     }
 
+    // [R]IGHT: The admin learns that both services were running and if the fallback cannot be stopped
+    [Fact]
+    public async Task CreatePair_SendsEmails_WhenFallbackRunsNextToMainService()
+    {
+        // Arrange
+        var subjects = new ConcurrentQueue<string>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("ParallelPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
+        var fallback = new FakeMonitorTarget(HealthStatus.Running) { StopError = new Exception("access denied") };
+        var pair = new MonitorPairConfig { Name = "ParallelPair", RecoveryThreshold = 1 };
+        var machine = _sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Running), fallback);
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        // Act
+        await machine.TickAsync(CancellationToken.None); // The fallback cannot be stopped
+        fallback.StopError = null;
+        await machine.TickAsync(CancellationToken.None); // The fallback is stopped
+
+        // Assert
+        await Wait.UntilAsync(() => subjects.Count >= 2);
+        Assert.Equal(["FALLBACK NOT STOPPED", "FALLBACK STOPPED"], subjects.Order());
+    }
+
     // [E]RROR: Exception in background email task is caught and logged
     [Fact]
     public async Task CreatePair_BackgroundEmailTask_CatchesException()

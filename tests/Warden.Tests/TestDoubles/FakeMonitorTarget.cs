@@ -19,6 +19,13 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     /// </summary>
     public Exception? StartError { get; set; }
 
+    /// <summary>
+    /// If set, every stop fails with this error.
+    /// </summary>
+    public Exception? StopError { get; set; }
+
+    public bool IsObserveOnly { get; set; }
+
     public int Starts { get; private set; }
     public int Stops { get; private set; }
 
@@ -35,6 +42,9 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     public Task StopAsync(CancellationToken ct = default)
     {
         Stops++;
+        if (StopError is not null)
+            return Task.FromException(StopError);
+
         Status = HealthStatus.Stopped;
         return Task.CompletedTask;
     }

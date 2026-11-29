@@ -16,7 +16,9 @@ public class PairStateMachine
     private readonly CheckStreak _mainChecks;
     private readonly CheckStreak _fallbackChecks;
     private readonly RetryBackoff _fallbackStarts;
+    private readonly RetryBackoff _fallbackStops;
     private bool _fallbackFailureReported;
+    private bool _fallbackStopFailed;
 
     public string Name { get; }
     public PairState CurrentState => _machine.State;
@@ -27,6 +29,8 @@ public class PairStateMachine
     public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackRecoveredAsync;
+    public event Func<PairStateMachine, string, Task>? OnFallbackStoppedAsync;
+    public event Func<PairStateMachine, string, Task>? OnFallbackStopFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
 
     /// <summary>
@@ -53,6 +57,7 @@ public class PairStateMachine
         _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
         _fallbackChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
         _fallbackStarts = new RetryBackoff(timeProvider);
+        _fallbackStops = new RetryBackoff(timeProvider);
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -117,7 +122,7 @@ public class PairStateMachine
         // Safety net: results from the moment Warden is stopping must never cause a failover.
         ct.ThrowIfCancellationRequested();
 
-        bool fallbackWasActive = _machine.State == PairState.FallbackActive;
+        PairState previousState = _machine.State;
 
         switch (_mainChecks.Add(status))
         {
@@ -130,10 +135,20 @@ public class PairStateMachine
                 break;
         }
 
-        // Only if the fallback was already active, its status was measured after it had been started.
-        if (fallbackWasActive && _machine.State == PairState.FallbackActive)
+        // After a switch, the status of the fallback is out of date.
+        if (_machine.State != previousState)
+            return;
+
+        if (previousState == PairState.FallbackActive)
             await SuperviseFallbackAsync(fallbackStatus);
+        else if (previousState == PairState.Healthy && IsMainStable)
+            await StopUnneededFallbackAsync(fallbackStatus);
     }
+
+    /// <summary>
+    /// True after enough successful checks of the main service in a row.
+    /// </summary>
+    private bool IsMainStable => _mainChecks.Successes >= _policy.RecoveryThreshold;
 
     /// <summary>
     /// Checks a target. A check that throws counts as failed, so a faulty check can never block a failover.
@@ -159,7 +174,7 @@ public class PairStateMachine
     {
         if (_machine.CanFire(PairTrigger.HealthCheckOk))
             await _machine.FireAsync(PairTrigger.HealthCheckOk);
-        else if (_mainChecks.Successes >= _policy.RecoveryThreshold && _machine.CanFire(PairTrigger.RecoveryConfirmed))
+        else if (IsMainStable && _machine.CanFire(PairTrigger.RecoveryConfirmed))
             await _machine.FireAsync(PairTrigger.RecoveryConfirmed);
     }
 
@@ -185,7 +200,9 @@ public class PairStateMachine
 
         _fallbackChecks.Reset();
         _fallbackStarts.Reset();
+        _fallbackStops.Reset();
         _fallbackFailureReported = false;
+        _fallbackStopFailed = false;
         Exception? startError = await TryStartFallbackAsync();
 
         string result = startError is null ? "has been started" : "could not be started";
@@ -200,8 +217,61 @@ public class PairStateMachine
     /// </summary>
     private async Task CompleteRecoveryAsync()
     {
-        await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
+        Exception? stopError = await TryStopFallbackAsync();
         await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.");
+
+        if (stopError is not null)
+            await ReportFailedFallbackStopAsync(stopError);
+    }
+
+    /// <summary>
+    /// Stops a fallback that is running although the main service is stable, for example after a restart of the server.
+    /// Otherwise, both services could do the same work. A failed stop is repeated with growing pauses.
+    /// </summary>
+    private async Task StopUnneededFallbackAsync(HealthStatus status)
+    {
+        if (_fallbackStopFailed && status == HealthStatus.Stopped)
+        {
+            _fallbackStopFailed = false;
+            await NotifyAsync(OnFallbackStoppedAsync, $"The fallback for {Name} is no longer running.");
+        }
+
+        // After a failed stop, the fallback may still be running even if its check fails.
+        bool mayBeRunning = _fallbackStopFailed || status is HealthStatus.Running or HealthStatus.Paused;
+        if (!mayBeRunning || _fallbackTarget.IsObserveOnly || !_fallbackStops.IsDue)
+            return;
+
+        Exception? stopError = await TryStopFallbackAsync();
+        if (stopError is not null)
+        {
+            await ReportFailedFallbackStopAsync(stopError);
+            return;
+        }
+
+        _fallbackStopFailed = false;
+        await NotifyAsync(OnFallbackStoppedAsync, $"The fallback for {Name} was running although the main service is healthy. Warden has stopped it.");
+    }
+
+    /// <summary>
+    /// Tries to stop the fallback and counts the attempt for the pauses between attempts.
+    /// </summary>
+    private Task<Exception?> TryStopFallbackAsync()
+    {
+        _fallbackStops.RegisterAttempt();
+        return TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
+    }
+
+    /// <summary>
+    /// Reports that the fallback could not be stopped, but only once until it is stopped or the next failover begins.
+    /// </summary>
+    private async Task ReportFailedFallbackStopAsync(Exception error)
+    {
+        if (_fallbackStopFailed)
+            return;
+
+        _fallbackStopFailed = true;
+        await NotifyAsync(OnFallbackStopFailedAsync, $"The fallback for {Name} could not be stopped ({error.Message}). "
+            + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it.");
     }
 
     /// <summary>

@@ -191,6 +191,13 @@ Example response:
 - If the fallback is running but its health check fails, starting it has no effect. Check it manually, Warden does not restart it.
 - Once the fallback is stable again (`RecoveryThreshold`), Warden sends "FALLBACK RECOVERED"
 
+### Email "FALLBACK STOPPED" or "FALLBACK NOT STOPPED"
+
+- While the main service is healthy, the fallback must not run, because both could do the same work (for example, process the same order twice)
+- Once the main service is stable (`RecoveryThreshold`), Warden stops a running fallback and sends "FALLBACK STOPPED". This also applies if someone started it by hand.
+- If the fallback cannot be stopped, Warden sends "FALLBACK NOT STOPPED" and keeps trying, with pauses that grow from 5 seconds to 1 minute
+- Warden never stops targets of type `Ping` or `None`
+
 ### Windows Service fails to start
 
 - Run `sc.exe query "WardenMonitor"` to check status

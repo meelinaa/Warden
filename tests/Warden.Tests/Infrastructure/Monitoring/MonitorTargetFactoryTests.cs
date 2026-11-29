@@ -83,6 +83,24 @@ public class MonitorTargetFactoryTests
         Assert.IsType<NoOpMonitor>(result);
     }
 
+    // [R]IGHT: Warden only controls Windows services and Docker containers, it can only check the other types
+    [Theory]
+    [InlineData("WindowsService", false)]
+    [InlineData("Docker", false)]
+    [InlineData("Ping", true)]
+    [InlineData("None", true)]
+    public void Create_ReturnsObserveOnlyTarget_WhenWardenCannotControlIt(string type, bool expected)
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = type, HealthCheckUrl = "http://localhost" };
+
+        // Act
+        var target = _sut.Create(config);
+
+        // Assert
+        Assert.Equal(expected, target.IsObserveOnly);
+    }
+
     // [E]RROR: Ping without URL
     [Fact]
     public void Create_ThrowsArgumentException_ForPingWithoutUrl()

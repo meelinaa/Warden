@@ -9,6 +9,9 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 public class NoOpMonitor : IMonitorTarget
 {
     /// <inheritdoc/>
+    public bool IsObserveOnly => true;
+
+    /// <inheritdoc/>
     public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
         return Task.FromResult(HealthStatus.Running);

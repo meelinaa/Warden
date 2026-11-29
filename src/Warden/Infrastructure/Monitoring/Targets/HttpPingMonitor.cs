@@ -9,6 +9,9 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> logger, HttpClient httpClient) : IMonitorTarget
 {
     /// <inheritdoc/>
+    public bool IsObserveOnly => true;
+
+    /// <inheritdoc/>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
         try
