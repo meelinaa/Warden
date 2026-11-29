@@ -9,21 +9,10 @@ namespace Warden.Domain.StateMachine;
 /// </summary>
 public class PairStateMachine
 {
-    /// <summary>
-    /// Failed checks in a row before the fallback takes over, unless configured otherwise.
-    /// </summary>
-    public const int DefaultFailureThreshold = 3;
-
-    /// <summary>
-    /// Successful checks in a row in Recovering before the pair is healthy again, unless configured otherwise.
-    /// </summary>
-    public const int DefaultRecoveryThreshold = 2;
-
     private readonly StateMachine<PairState, PairTrigger> _machine;
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
-    private readonly int _failureThreshold;
-    private readonly int _recoveryThreshold;
+    private readonly PairPolicy _policy;
     private readonly CheckStreak _mainChecks = new();
     private readonly CheckStreak _fallbackChecks = new();
     private readonly RetryBackoff _fallbackStarts;
@@ -46,20 +35,18 @@ public class PairStateMachine
     /// <param name="name">The unique name of the pair.</param>
     /// <param name="mainTarget">The target that normally does the work.</param>
     /// <param name="fallbackTarget">The target that takes over when the main target fails.</param>
-    /// <param name="failureThreshold">Failed checks in a row before the fallback takes over.</param>
-    /// <param name="recoveryThreshold">Successful checks in a row in Recovering before the pair is healthy again.</param>
+    /// <param name="policy">Defines when the pair switches. Without it, the default values apply.</param>
     /// <param name="timeProvider">Clock for the pauses between start attempts. Only tests need to replace it.</param>
     public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget,
-        int failureThreshold = DefaultFailureThreshold, int recoveryThreshold = DefaultRecoveryThreshold, TimeProvider? timeProvider = null)
+        PairPolicy? policy = null, TimeProvider? timeProvider = null)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(failureThreshold, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(recoveryThreshold, 1);
+        _policy = policy ?? PairPolicy.Default;
+        ArgumentOutOfRangeException.ThrowIfLessThan(_policy.FailureThreshold, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(_policy.RecoveryThreshold, 1);
 
         Name = name;
         _mainTarget = mainTarget;
         _fallbackTarget = fallbackTarget;
-        _failureThreshold = failureThreshold;
-        _recoveryThreshold = recoveryThreshold;
         _fallbackStarts = new RetryBackoff(timeProvider ?? TimeProvider.System);
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
@@ -171,7 +158,7 @@ public class PairStateMachine
 
         if (_machine.CanFire(PairTrigger.HealthCheckOk))
             await _machine.FireAsync(PairTrigger.HealthCheckOk);
-        else if (_mainChecks.Successes >= _recoveryThreshold && _machine.CanFire(PairTrigger.RecoveryConfirmed))
+        else if (_mainChecks.Successes >= _policy.RecoveryThreshold && _machine.CanFire(PairTrigger.RecoveryConfirmed))
             await _machine.FireAsync(PairTrigger.RecoveryConfirmed);
     }
 
@@ -186,7 +173,7 @@ public class PairStateMachine
         if (_machine.CanFire(PairTrigger.HealthCheckFailed))
             await _machine.FireAsync(PairTrigger.HealthCheckFailed);
 
-        if (_mainChecks.Failures >= _failureThreshold && _machine.CanFire(PairTrigger.DegradedThresholdReached))
+        if (_mainChecks.Failures >= _policy.FailureThreshold && _machine.CanFire(PairTrigger.DegradedThresholdReached))
             await _machine.FireAsync(PairTrigger.DegradedThresholdReached);
     }
 
@@ -228,7 +215,7 @@ public class PairStateMachine
         {
             case HealthStatus.Running:
                 _fallbackChecks.AddSuccess();
-                if (_fallbackChecks.Successes >= _recoveryThreshold)
+                if (_fallbackChecks.Successes >= _policy.RecoveryThreshold)
                     await HandleStableFallbackAsync();
                 break;
 
@@ -237,7 +224,7 @@ public class PairStateMachine
             case HealthStatus.Crashed:
                 _fallbackChecks.AddFailure();
                 // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
-                if (_fallbackFailureReported || _fallbackChecks.Failures >= _failureThreshold)
+                if (_fallbackFailureReported || _fallbackChecks.Failures >= _policy.FailureThreshold)
                     await HandleFailedFallbackAsync(status);
                 break;
         }

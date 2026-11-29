@@ -18,7 +18,8 @@ public class PairStateMachineTests
     }
 
     private PairStateMachine CreateMachine(int failureThreshold, int recoveryThreshold)
-        => new("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object, failureThreshold, recoveryThreshold);
+        => new("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object,
+            new PairPolicy { FailureThreshold = failureThreshold, RecoveryThreshold = recoveryThreshold });
 
     /// <summary>
     /// Performs one tick for every given health status of the main target.

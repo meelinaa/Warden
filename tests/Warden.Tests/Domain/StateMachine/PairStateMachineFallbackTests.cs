@@ -21,7 +21,8 @@ public class PairStateMachineFallbackTests
 
     private async Task<PairStateMachine> CreateHealthyPairAsync(int failureThreshold = 3, int recoveryThreshold = 2)
     {
-        var machine = new PairStateMachine("TestPair", _main, _fallback, failureThreshold, recoveryThreshold, _time);
+        var policy = new PairPolicy { FailureThreshold = failureThreshold, RecoveryThreshold = recoveryThreshold };
+        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
         machine.OnFallbackFailedAsync += (_, message) => { _failures.Add(message); return Task.CompletedTask; };
         machine.OnFallbackRecoveredAsync += (_, message) => { _recoveries.Add(message); return Task.CompletedTask; };
         machine.OnOperationFailedAsync += (_, message) => { _failedOperations.Add(message); return Task.CompletedTask; };

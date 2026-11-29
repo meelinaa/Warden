@@ -16,10 +16,19 @@ public class MonitorPairConfig
     /// <summary>
     /// Failed checks in a row before the fallback takes over. With 1, the first failed check is enough.
     /// </summary>
-    public int FailureThreshold { get; set; } = PairStateMachine.DefaultFailureThreshold;
+    public int FailureThreshold { get; set; } = PairPolicy.Default.FailureThreshold;
 
     /// <summary>
     /// Successful checks in a row in Recovering before the fallback is stopped and the pair is healthy again.
     /// </summary>
-    public int RecoveryThreshold { get; set; } = PairStateMachine.DefaultRecoveryThreshold;
+    public int RecoveryThreshold { get; set; } = PairPolicy.Default.RecoveryThreshold;
+
+    /// <summary>
+    /// Returns the settings that define when the pair switches between its targets.
+    /// </summary>
+    public PairPolicy ToPolicy() => new()
+    {
+        FailureThreshold = FailureThreshold,
+        RecoveryThreshold = RecoveryThreshold
+    };
 }

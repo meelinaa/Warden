@@ -96,7 +96,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
 
     public PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback)
     {
-        var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.FailureThreshold, pair.RecoveryThreshold);
+        var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.ToPolicy());
 
         stateMachine.OnMainServiceCrashedAsync += (sender, message) => SendAlertInBackground(sender.Name, "MAIN SERVICE CRASHED", message);
         stateMachine.OnMainServiceRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "SERVICE RECOVERED", message);
