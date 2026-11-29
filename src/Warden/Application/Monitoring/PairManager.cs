@@ -32,6 +32,6 @@ public class PairManager
     /// </summary>
     public PairStateMachine? Get(string pairName)
     {
-        return _machines.TryGetValue(pairName, out PairStateMachine machine) ? machine : null;
+        return _machines.TryGetValue(pairName, out PairStateMachine? machine) ? machine : null;
     }
 }

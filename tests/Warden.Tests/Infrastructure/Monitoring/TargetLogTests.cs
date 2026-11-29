@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring;

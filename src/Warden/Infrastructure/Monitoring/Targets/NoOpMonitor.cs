@@ -20,13 +20,13 @@ public class NoOpMonitor : IMonitorTarget
         return Task.FromResult(HealthStatus.Running);
     }
 
-    /// inheritdoc />
+    /// <inheritdoc/>
     public Task StartAsync(CancellationToken ct = default)
     {
         return Task.CompletedTask;
     }
 
-    /// inheritdoc />
+    /// <inheritdoc/>
     public Task StopAsync(CancellationToken ct = default)
     {
         return Task.CompletedTask;

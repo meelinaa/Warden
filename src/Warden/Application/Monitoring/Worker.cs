@@ -1,6 +1,4 @@
 using Microsoft.Extensions.Options;
-using Serilog;
-using Serilog.Core;
 using Warden.Application.Configuration;
 using Warden.Application.Notifications;
 using Warden.Domain.Monitoring;
