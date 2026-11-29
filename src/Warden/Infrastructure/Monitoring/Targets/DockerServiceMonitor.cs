@@ -36,6 +36,10 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
                     return HealthStatus.Crashed;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // Warden is stopping, this says nothing about the container.
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error checking health of container {ContainerName}", _containerName);

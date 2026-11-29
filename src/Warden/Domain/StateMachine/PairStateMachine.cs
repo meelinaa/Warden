@@ -118,6 +118,9 @@ public class PairStateMachine
         HealthStatus fallbackStatus = await _fallbackTarget.CheckHealthAsync(ct);
         LastFallbackHealth = fallbackStatus;
 
+        // Safety net: results from the moment Warden is stopping must never cause a failover.
+        ct.ThrowIfCancellationRequested();
+
         switch (status)
         {
             case HealthStatus.Running:

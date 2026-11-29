@@ -1,4 +1,7 @@
+using Docker.DotNet;
+using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Warden.Application.Configuration;
@@ -6,6 +9,8 @@ using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
+using Warden.Infrastructure.Monitoring.Targets;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Application.Monitoring;
 
@@ -119,5 +124,40 @@ public class WorkerTests
         var machine = _pairManager.Get("TestPair");
         Assert.NotNull(machine);
         Assert.Equal(PairState.Healthy, machine.CurrentState); // Because main returns Running
+    }
+
+    // [E]RROR: Stopping Warden while a health check is running must not stop a healthy service
+    [Fact]
+    public async Task StopAsync_DuringHealthCheck_DoesNotTriggerFailover()
+    {
+        // Arrange: The main container is running and its health check is still waiting for an answer
+        var containersMock = new Mock<IContainerOperations>();
+        containersMock
+            .Setup(c => c.InspectContainerAsync("main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = "running" } });
+        var dockerClient = Mock.Of<IDockerClient>(c => c.Containers == containersMock.Object);
+        var handler = new HangingHttpHandler();
+        var main = new DockerServiceMonitor(dockerClient, "main", "http://test.local/health", NullLogger<DockerServiceMonitor>.Instance, new HttpClient(handler));
+
+        var fallbackMock = new Mock<IMonitorTarget>();
+        fallbackMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Stopped);
+
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(main);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallbackMock.Object);
+
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await handler.RequestReceived.WaitAsync(TimeSpan.FromSeconds(5));
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        containersMock.Verify(c => c.StopContainerAsync(It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Never);
+        fallbackMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(PairState.Healthy, _pairManager.Get("TestPair")!.CurrentState);
+        Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Error);
     }
 }

@@ -52,6 +52,10 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
             {
                 await stateMachine.TickAsync(ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error occurred while processing pair: {PairName}", pair.Name);

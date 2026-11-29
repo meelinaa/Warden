@@ -4,6 +4,7 @@ using System.ServiceProcess;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
 using Warden.Infrastructure.Monitoring.WindowsServices;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Monitoring.Targets;
 
@@ -63,6 +64,26 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.Equal(HealthStatus.Crashed, result);
+    }
+
+    // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
+    [Fact]
+    public async Task CheckHealthAsync_RethrowsCancellation_WhenWardenIsStopping()
+    {
+        // Arrange
+        _controllerMock.Setup(c => c.Status).Returns(ServiceControllerStatus.Running);
+        var handler = new HangingHttpHandler();
+        using var httpClient = new HttpClient(handler);
+        using var cts = new CancellationTokenSource();
+        var sut = new WindowsServiceMonitor("TestService", "http://test.local", _loggerMock.Object, httpClient, _ => _controllerMock.Object);
+
+        // Act
+        var check = sut.CheckHealthAsync(cts.Token);
+        await handler.RequestReceived;
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
     }
 
     // [R]IGHT: StartAsync calls Start and Refresh until Running

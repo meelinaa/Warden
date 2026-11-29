@@ -4,6 +4,7 @@ using Moq.Protected;
 using System.Net;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Monitoring;
 
@@ -95,5 +96,37 @@ public class HealthCheckHelperTests
 
         // Assert
         Assert.Equal(HealthStatus.Crashed, result);
+    }
+
+    // [B]OUNDARY: An HTTP timeout also ends with a cancellation, but it is a failed check
+    [Fact]
+    public async Task CheckUrlHealthAsync_ReturnsCrashed_OnHttpTimeout()
+    {
+        // Arrange
+        using var httpClient = new HttpClient(new HangingHttpHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
+
+        // Act
+        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", httpClient, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(HealthStatus.Crashed, result);
+    }
+
+    // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
+    [Fact]
+    public async Task CheckUrlHealthAsync_RethrowsCancellation_WhenWardenIsStopping()
+    {
+        // Arrange
+        var handler = new HangingHttpHandler();
+        using var httpClient = new HttpClient(handler);
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        var check = HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", httpClient, cts.Token);
+        await handler.RequestReceived;
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
     }
 }

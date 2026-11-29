@@ -102,6 +102,21 @@ public class DockerServiceMonitorTests
         Assert.Contains("Error checking health of container", ex.Message);
     }
 
+    // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
+    [Fact]
+    public async Task CheckHealthAsync_RethrowsCancellation_WhenWardenIsStopping()
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken ct) => Task.FromCanceled<ContainerInspectResponse>(ct));
+
+        // Act & Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _sut.CheckHealthAsync(cts.Token));
+    }
+
     // [R]IGHT: StartAsync calls StartContainerAsync
     [Fact]
     public async Task StartAsync_CallsStartContainerAsync()

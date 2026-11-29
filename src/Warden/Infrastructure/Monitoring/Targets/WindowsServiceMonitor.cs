@@ -45,6 +45,10 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
                     return HealthStatus.ContinuePending;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // Warden is stopping, this says nothing about the service.
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "An error occurred while checking health for {ServiceName}", _serviceName);

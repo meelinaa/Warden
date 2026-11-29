@@ -22,6 +22,10 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
             logger.LogWarning("HTTP ping to {Url} failed with status code: {StatusCode}", healthCheckUrl, response.StatusCode);
             return HealthStatus.Crashed;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // Warden is stopping. Unlike an HTTP timeout, this says nothing about the target.
+        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "HTTP ping to {Url} failed due to an exception", healthCheckUrl);

@@ -98,6 +98,25 @@ public class PairStateMachineTests
         _fallbackTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once, "Fallback target should be stopped once Healthy.");
     }
 
+    // [E]RROR: If Warden is stopped during the checks, their results must never cause a failover
+    [Fact]
+    public async Task TickAsync_WhenCancelledDuringChecks_ThrowsAndDoesNotFailOver()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
+        using var cts = new CancellationTokenSource();
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .Callback(cts.Cancel)
+            .ReturnsAsync(HealthStatus.Crashed);
+
+        // Act & Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _sut.TickAsync(cts.Token));
+
+        Assert.Equal(PairState.Healthy, _sut.CurrentState);
+        _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     // [E]RROR CONDITIONS / [B]OUNDARY
     [Fact]
     public async Task FallbackActive_WhenMainStopThrows_StillStartsFallbackAndFiresFailureEvent()

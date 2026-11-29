@@ -19,5 +19,8 @@ public interface IMonitorTarget
     /// <summary>
     /// Checks the health status of the target.
     /// </summary>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="ct"/> was cancelled because Warden is stopping. This is not a failed check.
+    /// </exception>
     Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default);
 }

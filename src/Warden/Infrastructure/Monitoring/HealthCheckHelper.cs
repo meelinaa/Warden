@@ -17,6 +17,10 @@ public class HealthCheckHelper()
                     return HealthStatus.Crashed;
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw; // Warden is stopping. Unlike an HTTP timeout, this says nothing about the target.
+            }
             catch (Exception ex)
             {
                 logger.LogWarning(ex, "Service/Container {ContainerName} is running, but HealthCheck URL request failed", containerName);

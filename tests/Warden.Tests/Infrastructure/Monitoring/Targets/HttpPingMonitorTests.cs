@@ -4,6 +4,7 @@ using Moq.Protected;
 using System.Net;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Monitoring.Targets;
 
@@ -90,6 +91,40 @@ public class HttpPingMonitorTests
 
         // Assert
         Assert.Equal(HealthStatus.Crashed, result);
+    }
+
+    // [B]OUNDARY: An HTTP timeout also ends with a cancellation, but it is a failed check
+    [Fact]
+    public async Task CheckHealthAsync_ReturnsCrashed_OnHttpTimeout()
+    {
+        // Arrange
+        using var httpClient = new HttpClient(new HangingHttpHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
+        var sut = new HttpPingMonitor("http://test.com", _loggerMock.Object, httpClient);
+
+        // Act
+        var result = await sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(HealthStatus.Crashed, result);
+    }
+
+    // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
+    [Fact]
+    public async Task CheckHealthAsync_RethrowsCancellation_WhenWardenIsStopping()
+    {
+        // Arrange
+        var handler = new HangingHttpHandler();
+        using var httpClient = new HttpClient(handler);
+        using var cts = new CancellationTokenSource();
+        var sut = new HttpPingMonitor("http://test.com", _loggerMock.Object, httpClient);
+
+        // Act
+        var check = sut.CheckHealthAsync(cts.Token);
+        await handler.RequestReceived;
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check);
     }
 
     // [R]IGHT: Start/Stop don't do anything but must return completed tasks
