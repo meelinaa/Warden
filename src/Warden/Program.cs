@@ -7,6 +7,7 @@ using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
 using Warden.Infrastructure.Logging;
+using Warden.Infrastructure.Maintenance;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Notifications;
 
@@ -27,6 +28,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
 builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
+builder.Services.AddSingleton<IMaintenanceMode>(services =>
+    ActivatorUtilities.CreateInstance<MaintenanceFile>(services, Path.Combine(AppContext.BaseDirectory, "maintenance.txt")));
 
 // Configure default HttpClient with a timeout for health checks
 builder.Services.AddHttpClient(Options.DefaultName, client =>

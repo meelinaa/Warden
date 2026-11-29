@@ -56,7 +56,13 @@ public class PairStateMachineRandomTests
 
             if (random.Next(50) == 0)
                 await RestartWardenAsync();
+
+            if (random.Next(50) == 0)
+                await ToggleMaintenanceAsync();
         }
+
+        if (machine.CurrentState == PairState.Maintenance)
+            await ToggleMaintenanceAsync();
 
         main.StopMisbehaving();
         fallback.StopMisbehaving();
@@ -78,16 +84,23 @@ public class PairStateMachineRandomTests
 
         async Task RestartWardenAsync()
         {
+            await EndSupervisionAsync(() => machine.ShutDownAsync());
+            machine = new PairStateMachine("TestPair", main, fallback, policy, time);
+        }
+
+        Task ToggleMaintenanceAsync()
+            => EndSupervisionAsync(() => machine.SetMaintenanceAsync(machine.CurrentState != PairState.Maintenance));
+
+        async Task EndSupervisionAsync(Func<Task> action)
+        {
             main.Calls.Clear();
             fallback.Calls.Clear();
 
-            await machine.ShutDownAsync();
+            await action();
 
             var context = $"fallback: {machine.LastFallbackHealth}, calls: {string.Join(", ", main.Calls)} / {string.Join(", ", fallback.Calls)}";
             Assert.False(main.Calls.Contains("Start") || fallback.Calls.Count > 0, $"Something unexpected happened at the end. {context}");
             Assert.False(main.Calls.Contains("Stop") && machine.LastFallbackHealth != HealthStatus.Running, $"Possibly nothing is running. {context}");
-
-            machine = new PairStateMachine("TestPair", main, fallback, policy, time);
         }
 
         async Task TickAsync()
@@ -105,6 +118,7 @@ public class PairStateMachineRandomTests
                 + $"fallback: {machine.LastFallbackHealth} ({string.Join(", ", fallback.Calls)})";
             Assert.False(mainIsHealthy && main.Calls.Contains("Stop"), $"Stopped a healthy main service. {context}");
             Assert.False(!mainIsHealthy && fallbackIsHealthy && fallback.Calls.Contains("Stop"), $"Stopped a fallback that is needed. {context}");
+            Assert.False(stateBefore == PairState.Maintenance && main.Calls.Count + fallback.Calls.Count > 0, $"Disturbed the maintenance. {context}");
             Assert.False(!automaticRecovery && main.Calls.Contains("Start"), $"Started the main service although this is turned off. {context}");
         }
     }

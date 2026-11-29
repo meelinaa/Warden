@@ -13,7 +13,7 @@ namespace Warden.Application.Monitoring;
 /// This service is essential for keeping the state machines ticking and the application running continually.
 /// </summary>
 public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, IMonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier,
-    TimeProvider? timeProvider = null) : BackgroundService
+    IMaintenanceMode maintenanceMode, TimeProvider? timeProvider = null) : BackgroundService
 {
     /// <summary>
     /// How long Warden waits for its emails when it is stopped. This is part of the ShutdownTimeout in Program.cs.
@@ -81,6 +81,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         {
             try
             {
+                await stateMachine.SetMaintenanceAsync(await maintenanceMode.IsActiveAsync(pair.Name, ct));
                 await stateMachine.TickAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -122,6 +123,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         stateMachine.OnFallbackRecoveredAsync += (_, message) => alerts.SendAsync("FALLBACK RECOVERED", message);
         stateMachine.OnFallbackStoppedAsync += (_, message) => alerts.SendAsync("FALLBACK STOPPED", message);
         stateMachine.OnFallbackStopFailedAsync += (_, message) => alerts.SendAsync("FALLBACK NOT STOPPED", message);
+        stateMachine.OnMaintenanceChangedAsync += (_, message) => alerts.SendAsync("MAINTENANCE", message);
 
         stateMachine.OnOperationFailedAsync += (sender, message) =>
         {

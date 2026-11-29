@@ -505,6 +505,28 @@ public class WindowsServiceMonitorTests
         Assert.Equal(["Start (Stopped)"], services["Invoices"].Requests);
     }
 
+    // [I]NVERSE: Someone may have stopped them on purpose in the meantime, for example during maintenance
+    [Fact]
+    public async Task ForgetDependents_PreventsLaterStart()
+    {
+        // Arrange
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = CreateFastService(ServiceControllerStatus.Running, "Reports"),
+            ["Reports"] = CreateFastService(ServiceControllerStatus.Stopped)
+        };
+        var sut = CreateMonitor(services);
+        await sut.StopAsync();
+        await sut.StartAsync();
+
+        // Act
+        ((IMonitorTarget)sut).ForgetDependents();
+        await sut.StartDependentsAsync();
+
+        // Assert
+        Assert.Empty(services["Reports"].Requests);
+    }
+
     // [I]NVERSE: Only services that were stopped together with the service are started
     [Fact]
     public async Task StartDependentsAsync_DoesNothing_WhenServiceWasNotStopped()

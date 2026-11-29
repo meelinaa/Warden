@@ -126,6 +126,7 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 | `FallbackActive` | Warden has stopped the main service and started the fallback. |
 | `MainDown` | Like `FallbackActive`, but for pairs without a fallback (`None`): The main service has failed, and nothing replaces it. |
 | `Recovering` | The main service has been started again, but has to prove that it is stable. Until then, the fallback keeps running. |
+| `Maintenance` | Warden only checks both services, but neither starts nor stops them (see [Maintenance](#-maintenance)). |
 
 **How Warden returns to the main service:**
 
@@ -139,13 +140,39 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 - **`Ping` as main:** Warden cannot start it, but returns to it once the URL is available again.
 - **Dependent Windows services:** When Warden stops a service, Windows also stops all services that depend on it. Once the service is stable again, Warden starts those that were running before. If one of them cannot be started, the email "SERVICE RECOVERED" names it. Warden forgets them when it is restarted, but the log contains their names.
 
-> ⚠️ **Both services run at the same time during a recovery.** If that is not possible, for example because both use the same port or would process the same data twice, set `AutomaticRecovery` to `false`. Warden then never starts the main service. To switch back by hand, stop Warden, stop the fallback, start the main service, and then start Warden again. If both services can run at the same time, it is enough to start the main service. Warden notices this and stops the fallback.
+> ⚠️ **Both services run at the same time during a recovery.** If that is not possible, for example because both use the same port or would process the same data twice, set `AutomaticRecovery` to `false`. Warden then never starts the main service. To switch back by hand, turn on the [maintenance mode](#-maintenance), stop the fallback, start the main service, and turn the maintenance mode off again. If both services can run at the same time, it is enough to start the main service. Warden notices this and stops the fallback.
 
-> ⚠️ **Maintenance:** Stop Warden before you stop a main service on purpose. Otherwise, Warden starts the fallback, and with automatic recovery also the main service.
+> ⚠️ **Maintenance:** Turn on the [maintenance mode](#-maintenance) before you stop a main service on purpose. Otherwise, Warden starts the fallback, and with automatic recovery also the main service.
 
 ---
 
-## ✉️ Email with Encryption and Login
+## 🔧 Maintenance
+
+Use the maintenance mode when you work on a service, for example for an update. Warden still checks both services of the pair, and the API shows their health, but Warden neither starts nor stops them. **There is no failover during this time.**
+
+1. Create the text file `maintenance.txt` in the folder of `Warden.exe`. It contains one pair name per line:
+
+   ```text
+   # Update of the order service
+   OrderService
+   ```
+
+   `*` stands for all pairs. Upper and lower case do not matter. Lines that begin with `#` are comments.
+2. **Wait for the email "MAINTENANCE"** or until the API shows the state `Maintenance`. Warden reads the file before every check.
+3. Do your work. At the end, make sure that the main service is running and the fallback is stopped.
+4. Remove the line or delete the file. Warden sends "MAINTENANCE" again and continues as after a restart. If both services are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
+
+- **During a recovery:** If Warden has just started the main service again (`Recovering`), it first stops it again, so only the fallback keeps running.
+- **Reminder:** Warden sends "MAINTENANCE" again every 24 hours, so nobody forgets to end the maintenance.
+- **Restart:** Warden also reads the file after a restart of the server or of Warden.
+- **Saving the file:** A change only counts if it lasts for 2 seconds. While a file is being saved, it can be empty or missing for a moment.
+- **Typing mistakes:** If there is no email, check the name. The log contains a warning for every unknown name.
+- **Unreadable file:** If Warden cannot read the file, nothing changes, and the log contains an error. After a restart, all pairs are then in maintenance mode, because someone is probably working on a service.
+- **Permissions:** Whoever can change files in the folder of `Warden.exe` can also turn off the failover. Only administrators should be able to do this.
+
+---
+
+## 📧 Email with Encryption and Login
 
 The default settings are made for a local test server. For a real mail server, use `StartTls` or `SslOnConnect`. With `Auto`, an attacker in the network could prevent the encryption. `Auto` is therefore only suitable for a server on the same computer or in a trusted network.
 

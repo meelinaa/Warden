@@ -173,6 +173,9 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             throw new InvalidOperationException($"These services depend on '{_serviceName}' and could not be started: {string.Join(", ", errors)}");
     }
 
+    /// <inheritdoc/>
+    public void ForgetDependents() => _stoppedDependents.Clear();
+
     /// <summary>
     /// Adds the reason to errors like "Cannot start service", for example "Access is denied".
     /// ServiceController only names it in the inner exception, so alerts would not show it.

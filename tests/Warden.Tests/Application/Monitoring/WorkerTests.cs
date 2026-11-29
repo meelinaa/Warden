@@ -23,6 +23,7 @@ public class WorkerTests
     private readonly Mock<IMonitorTargetFactory> _targetFactoryMock;
     private readonly PairManager _pairManager;
     private readonly Mock<IEmailNotifier> _emailNotifierMock;
+    private readonly FakeMaintenanceMode _maintenanceMode = new();
     private readonly Worker _sut;
 
     public WorkerTests()
@@ -47,7 +48,7 @@ public class WorkerTests
             }
         });
 
-        _sut = new Worker(_loggerMock.Object, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        _sut = new Worker(_loggerMock.Object, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
     }
 
     private PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback)
@@ -210,7 +211,7 @@ public class WorkerTests
     {
         // Arrange
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
         var pair = new MonitorPairConfig { Name = "LogPair" };
         var machine = sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Crashed), new NoOpMonitor(), sut.CreateAlerts(pair.Name));
         await machine.FireAsync(PairTrigger.Initialized);
@@ -271,7 +272,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
         var time = new FakeTimeProvider();
-        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
@@ -289,6 +290,53 @@ public class WorkerTests
         Assert.InRange(time.GetUtcNow() - time.Start, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
     }
 
+    // [R]IGHT: Warden asks before every check whether the pair is in maintenance, and the admin is informed at the beginning and at the end
+    [Fact]
+    public async Task ExecuteAsync_LeavesServicesAlone_DuringMaintenance()
+    {
+        // Arrange: Without maintenance, the first check would lead to a failover
+        var subjects = new ConcurrentQueue<string>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.AutomaticRecovery = false;
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(main);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallback);
+        var time = new FakeTimeProvider();
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
+        _maintenanceMode.IsActive = true;
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        for (var check = 0; check < 5; check++)
+        {
+            var lastCheck = _pairManager.Get("TestPair")?.Snapshot.LastCheckedAt;
+            await Wait.UntilAsync(() =>
+            {
+                time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next check
+                return _pairManager.Get("TestPair")?.Snapshot.LastCheckedAt > (lastCheck ?? DateTimeOffset.MinValue);
+            });
+        }
+
+        var duringMaintenance = (_pairManager.Get("TestPair")!.CurrentState, main.Stops, fallback.Starts);
+        _maintenanceMode.IsActive = false;
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            return fallback.Starts > 0;
+        });
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal((PairState.Maintenance, 0, 0), duringMaintenance);
+        Assert.Equal(PairState.FallbackActive, _pairManager.Get("TestPair")!.CurrentState);
+        Assert.Equal(["MAINTENANCE", "MAINTENANCE", "MAIN SERVICE CRASHED"], subjects);
+    }
+
     // [R]IGHT: During a recovery, both services are running. When Warden is stopped, only the fallback keeps running.
     [Fact]
     public async Task StopAsync_DuringRecovery_StopsMainService()
@@ -302,7 +350,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(main);
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallback);
         var time = new FakeTimeProvider();
-        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
 
         await sut.StartAsync(CancellationToken.None);
         await Wait.UntilAsync(() =>
@@ -340,7 +388,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
         var time = new FakeTimeProvider();
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
 
         await sut.StartAsync(CancellationToken.None);
         await Wait.UntilAsync(() =>
@@ -411,7 +459,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallbackMock.Object);
 
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
@@ -464,7 +512,7 @@ public class WorkerTests
         // Arrange
         _optionsMock.Object.Value.MonitorPairs.Clear();
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
@@ -484,7 +532,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Returns(new NoOpMonitor());
         _targetFactoryMock.Setup(f => f.Create(invalidPair.Main)).Throws(new NotSupportedException("Target type 'Dokcer' is not supported."));
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
@@ -512,7 +560,7 @@ public class WorkerTests
         _optionsMock.Object.Value.MonitorPairs.Add(invalidPair);
         _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Returns(new NoOpMonitor());
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
@@ -557,7 +605,7 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(new FakeMonitorTarget(HealthStatus.Running));
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallbackMock.Object);
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
 
         // Act
         await sut.StartAsync(CancellationToken.None);

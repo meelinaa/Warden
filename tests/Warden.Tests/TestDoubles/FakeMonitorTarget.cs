@@ -51,6 +51,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     public int Starts { get; private set; }
     public int Stops { get; private set; }
     public int DependentStarts { get; private set; }
+    public int DependentsForgotten { get; private set; }
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -78,6 +79,8 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
         DependentStarts++;
         return DependentsError is null ? Task.CompletedTask : Task.FromException(DependentsError);
     }
+
+    public void ForgetDependents() => DependentsForgotten++;
 
     public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
     {

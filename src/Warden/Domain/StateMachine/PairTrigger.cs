@@ -9,9 +9,10 @@ public enum PairTrigger
     Initialized,
     HealthCheckFailed,
     DegradedThresholdReached,
-    ManualReset,
     HealthCheckOk,
     RecoveryStarted,
     RecoveryConfirmed,
     RecoveryCancelled,
+    MaintenanceStarted,
+    MaintenanceEnded,
 }

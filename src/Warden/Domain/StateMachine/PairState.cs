@@ -9,8 +9,8 @@ public enum PairState
     Startup,
     Healthy,
     Degraded,
-    ManuallyStopped,
     MainDown,
     FallbackActive,
     Recovering,
+    Maintenance,
 }

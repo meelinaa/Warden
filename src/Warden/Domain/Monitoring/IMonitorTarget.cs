@@ -33,6 +33,13 @@ public interface IMonitorTarget
     Task StartDependentsAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     /// <summary>
+    /// Forgets everything that was stopped together with the target, so it is not started later.
+    /// </summary>
+    void ForgetDependents()
+    {
+    }
+
+    /// <summary>
     /// Checks the health status of the target.
     /// </summary>
     /// <exception cref="OperationCanceledException">

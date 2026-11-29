@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Stateless;
 using Warden.Domain.Monitoring;
 
@@ -9,14 +10,16 @@ namespace Warden.Domain.StateMachine;
 /// </summary>
 public class PairStateMachine
 {
+    private static readonly TimeSpan MaintenanceReminderInterval = TimeSpan.FromHours(24);
+
     private readonly StateMachine<PairState, PairTrigger> _machine;
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
     private readonly PairPolicy _policy;
     private readonly TimeProvider _timeProvider;
-    private readonly FallbackController _fallback;
     private readonly CheckStreak _mainChecks;
-    private readonly RecoverySchedule _recoverySchedule;
+    private FallbackController _fallback;
+    private RecoverySchedule _recoverySchedule;
     private bool _recoveryStartedByWarden;
     private bool _recoveryFailureReported;
     private Exception? _mainStartError;
@@ -24,6 +27,8 @@ public class PairStateMachine
     private HealthStatus? _fallbackHealth;
     private DateTimeOffset? _lastCheckedAt;
     private DateTimeOffset _stateChangedAt;
+    private long _maintenanceStartedAt;
+    private TimeSpan _nextMaintenanceReminder;
     private PairSnapshot _snapshot;
 
     public string Name { get; }
@@ -47,6 +52,7 @@ public class PairStateMachine
     public event Func<PairStateMachine, string, Task>? OnFallbackStopFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnStateChangedAsync;
+    public event Func<PairStateMachine, string, Task>? OnMaintenanceChangedAsync;
 
     /// <summary>
     /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
@@ -71,14 +77,7 @@ public class PairStateMachine
 
         _timeProvider = timeProvider ?? TimeProvider.System;
         _mainChecks = new CheckStreak(_policy.PendingTimeout, _timeProvider);
-        _recoverySchedule = new RecoverySchedule(_timeProvider, _policy.RecoveryDelay);
-        _fallback = new FallbackController(name, fallbackTarget, _policy, _timeProvider, TryAsync)
-        {
-            OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
-            OnRecoveredAsync = message => NotifyAsync(OnFallbackRecoveredAsync, message),
-            OnStoppedAsync = message => NotifyAsync(OnFallbackStoppedAsync, message),
-            OnStopFailedAsync = message => NotifyAsync(OnFallbackStopFailedAsync, message)
-        };
+        ForgetOutages();
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
         _stateChangedAt = _timeProvider.GetUtcNow();
@@ -98,21 +97,25 @@ public class PairStateMachine
         // 1. Startup: Nothing is known about the main service yet, or it is still starting.
         // The first result decides. "Initialized" is fired after a successful check.
         _machine.Configure(PairState.Startup)
+            .OnEntryFromAsync(PairTrigger.MaintenanceEnded, EndMaintenanceAsync)
             .Permit(PairTrigger.Initialized, PairState.Healthy)
-            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
+            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded)
+            .Permit(PairTrigger.MaintenanceStarted, PairState.Maintenance);
 
         // 2. Healthy: The normal state. Main service is running, everything is fine.
         // A failed check only leads to Degraded, so a single hiccup never causes a failover.
         _machine.Configure(PairState.Healthy)
             // Only after a recovery, not when a degraded pair becomes healthy again.
             .OnEntryFromAsync(PairTrigger.RecoveryConfirmed, CompleteRecoveryAsync)
-            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
+            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded)
+            .Permit(PairTrigger.MaintenanceStarted, PairState.Maintenance);
 
         // 3. Degraded: The last checks failed, but not enough of them in a row for a failover.
         // Nothing is switched yet. A successful check brings the pair back to Healthy.
         _machine.Configure(PairState.Degraded)
             .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
-            .Permit(PairTrigger.DegradedThresholdReached, outageState);
+            .Permit(PairTrigger.DegradedThresholdReached, outageState)
+            .Permit(PairTrigger.MaintenanceStarted, PairState.Maintenance);
 
         // 4. FallbackActive: The fallback replaces the main service. Without a fallback, this state is called MainDown.
         _machine.Configure(outageState)
@@ -121,7 +124,8 @@ public class PairStateMachine
             .OnEntryFromAsync(PairTrigger.RecoveryCancelled, () => TryAsync("stop main target", () => _mainTarget.StopAsync()))
             // Either Warden has started the main service again, or it is running without Warden's help.
             .Permit(PairTrigger.RecoveryStarted, PairState.Recovering)
-            .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
+            .Permit(PairTrigger.HealthCheckOk, PairState.Recovering)
+            .Permit(PairTrigger.MaintenanceStarted, PairState.Maintenance);
 
         // 5. Recovering: The main service has been started, but has to prove that it is stable.
         // Until then, the fallback keeps running, so both services run at the same time.
@@ -135,7 +139,14 @@ public class PairStateMachine
             .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
             // If it fails again, go back to the fallback.
             .Permit(PairTrigger.HealthCheckFailed, outageState)
-            .Permit(PairTrigger.RecoveryCancelled, outageState);
+            .Permit(PairTrigger.RecoveryCancelled, outageState)
+            .Permit(PairTrigger.MaintenanceStarted, PairState.Maintenance);
+
+        // 6. Maintenance: Someone is working on the services. They are only checked, but neither started nor stopped.
+        // Afterwards, the pair begins from the start, because nothing is known about the services any more.
+        _machine.Configure(PairState.Maintenance)
+            .OnEntryAsync(StartMaintenanceAsync)
+            .Permit(PairTrigger.MaintenanceEnded, PairState.Startup);
     }
 
     /// <summary>
@@ -160,6 +171,13 @@ public class PairStateMachine
         _mainHealth = status;
         _fallbackHealth = _fallbackTarget.IsNone ? null : fallbackStatus;
         _lastCheckedAt = _timeProvider.GetUtcNow();
+
+        if (_machine.State == PairState.Maintenance)
+        {
+            UpdateSnapshot();
+            await RemindOfMaintenanceAsync();
+            return;
+        }
 
         CheckResult mainResult = _mainChecks.Add(status);
         if (mainResult == CheckResult.Success && _machine.CanFire(PairTrigger.Initialized))
@@ -196,16 +214,90 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Has to be called when Warden is stopped. During a recovery, both services are running. Without supervision,
-    /// they could do the same work, so Warden stops the main service again. It does not do this if someone else
-    /// has started the main service, or if the fallback is not running or cannot be started by Warden.
+    /// Starts or ends the maintenance mode. Has to be called before every tick.
     /// </summary>
-    public async Task ShutDownAsync()
+    public async Task SetMaintenanceAsync(bool isActive)
+    {
+        if (isActive && _machine.CanFire(PairTrigger.MaintenanceStarted))
+        {
+            await CancelRecoveryAsync();
+            await _machine.FireAsync(PairTrigger.MaintenanceStarted);
+        }
+        else if (!isActive && _machine.CanFire(PairTrigger.MaintenanceEnded))
+        {
+            await _machine.FireAsync(PairTrigger.MaintenanceEnded);
+        }
+    }
+
+    /// <summary>
+    /// Has to be called when Warden is stopped, because nobody supervises the services after that.
+    /// </summary>
+    public Task ShutDownAsync() => CancelRecoveryAsync();
+
+    /// <summary>
+    /// During a recovery, both services are running. Without supervision, they could do the same work, so Warden stops
+    /// the main service again. It does not do this if someone else has started the main service, or if the fallback
+    /// is not running or cannot be started by Warden.
+    /// </summary>
+    private async Task CancelRecoveryAsync()
     {
         bool isFallbackRunning = _fallbackHealth == HealthStatus.Running && !_fallbackTarget.IsObserveOnly;
 
         if (_recoveryStartedByWarden && isFallbackRunning && _machine.CanFire(PairTrigger.RecoveryCancelled))
             await _machine.FireAsync(PairTrigger.RecoveryCancelled);
+    }
+
+    private Task StartMaintenanceAsync()
+    {
+        _maintenanceStartedAt = _timeProvider.GetTimestamp();
+        _nextMaintenanceReminder = MaintenanceReminderInterval;
+
+        return NotifyAsync(OnMaintenanceChangedAsync,
+            $"{Name} is in maintenance mode. Warden still checks its services, but neither starts nor stops them, so there is no failover.");
+    }
+
+    /// <summary>
+    /// Reports every 24 hours that the maintenance is still active, so nobody forgets it.
+    /// </summary>
+    private async Task RemindOfMaintenanceAsync()
+    {
+        TimeSpan duration = _timeProvider.GetElapsedTime(_maintenanceStartedAt);
+        if (duration < _nextMaintenanceReminder)
+            return;
+
+        _nextMaintenanceReminder += MaintenanceReminderInterval;
+        await NotifyAsync(OnMaintenanceChangedAsync,
+            $"{Name} has been in maintenance mode for {duration.TotalHours:0} hours. There is still no failover.");
+    }
+
+    private Task EndMaintenanceAsync()
+    {
+        ForgetOutages();
+        _mainTarget.ForgetDependents();
+        _fallbackTarget.ForgetDependents();
+
+        return NotifyAsync(OnMaintenanceChangedAsync,
+            $"The maintenance of {Name} has ended. Warden starts and stops its services again if necessary.");
+    }
+
+    /// <summary>
+    /// Forgets all earlier outages, so the pair behaves as if Warden had just been started.
+    /// </summary>
+    [MemberNotNull(nameof(_fallback), nameof(_recoverySchedule))]
+    private void ForgetOutages()
+    {
+        _mainChecks.Reset();
+        _recoverySchedule = new RecoverySchedule(_timeProvider, _policy.RecoveryDelay);
+        _recoveryStartedByWarden = false;
+        _recoveryFailureReported = false;
+        _mainStartError = null;
+        _fallback = new FallbackController(Name, _fallbackTarget, _policy, _timeProvider, TryAsync)
+        {
+            OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
+            OnRecoveredAsync = message => NotifyAsync(OnFallbackRecoveredAsync, message),
+            OnStoppedAsync = message => NotifyAsync(OnFallbackStoppedAsync, message),
+            OnStopFailedAsync = message => NotifyAsync(OnFallbackStopFailedAsync, message)
+        };
     }
 
     private void UpdateSnapshot() => Volatile.Write(ref _snapshot, CreateSnapshot());
@@ -367,7 +459,7 @@ public class PairStateMachine
         return _policy.AutomaticRecovery
             ? "Warden keeps trying to start the main service again, with growing pauses."
             : "Automatic recovery is turned off, so start the main service by hand. If both services cannot run at the same time, "
-                + "stop Warden first, then stop the fallback, start the main service and start Warden again.";
+                + "turn on the maintenance mode first, then stop the fallback, start the main service and turn it off again.";
     }
 
     /// <summary>

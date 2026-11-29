@@ -25,6 +25,7 @@ public abstract class PairSimulation
     protected readonly List<string> _failedFallbackStops = [];
     protected readonly List<string> _failedOperations = [];
     protected readonly List<string> _stateChanges = [];
+    protected readonly List<string> _maintenanceChanges = [];
 
     protected TimeSpan Elapsed => _time.GetUtcNow() - _time.Start;
 
@@ -50,6 +51,7 @@ public abstract class PairSimulation
         machine.OnFallbackStopFailedAsync += Record(_failedFallbackStops);
         machine.OnOperationFailedAsync += Record(_failedOperations);
         machine.OnStateChangedAsync += Record(_stateChanges);
+        machine.OnMaintenanceChangedAsync += Record(_maintenanceChanges);
         return machine;
     }
 
