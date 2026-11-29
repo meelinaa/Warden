@@ -5,7 +5,7 @@ namespace Warden.Domain.StateMachine;
 
 /// <summary>
 /// Represents the state machine that manages the lifecycle of a main and fallback monitor target pair.
-/// It handles health checks, failovers, and recovery processes.
+/// It handles health checks, failovers, and recovery processes. <see cref="FallbackController"/> takes care of the fallback.
 /// </summary>
 public class PairStateMachine
 {
@@ -13,17 +13,12 @@ public class PairStateMachine
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
     private readonly PairPolicy _policy;
+    private readonly FallbackController _fallback;
     private readonly CheckStreak _mainChecks;
-    private readonly CheckStreak _fallbackChecks;
     private readonly RecoverySchedule _recoverySchedule;
-    private readonly RetryBackoff _fallbackStarts;
-    private readonly RetryBackoff _fallbackStops;
     private bool _recoveryStartedByWarden;
     private bool _recoveryFailureReported;
     private Exception? _mainStartError;
-    private bool _fallbackFailureReported;
-    private bool _fallbackMayBeRestarted;
-    private bool _fallbackStopFailed;
 
     public string Name { get; }
     public PairState CurrentState => _machine.State;
@@ -62,10 +57,14 @@ public class PairStateMachine
 
         timeProvider ??= TimeProvider.System;
         _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
-        _fallbackChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
         _recoverySchedule = new RecoverySchedule(timeProvider, _policy.RecoveryDelay);
-        _fallbackStarts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
-        _fallbackStops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
+        _fallback = new FallbackController(name, fallbackTarget, _policy, timeProvider, TryAsync)
+        {
+            OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
+            OnRecoveredAsync = message => NotifyAsync(OnFallbackRecoveredAsync, message),
+            OnStoppedAsync = message => NotifyAsync(OnFallbackStoppedAsync, message),
+            OnStopFailedAsync = message => NotifyAsync(OnFallbackStopFailedAsync, message)
+        };
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -152,11 +151,11 @@ public class PairStateMachine
         switch (previousState)
         {
             case PairState.Healthy when IsMainStable:
-                await StopUnneededFallbackAsync(fallbackStatus);
+                await _fallback.StopIfRunningAsync(fallbackStatus);
                 break;
 
             case PairState.FallbackActive or PairState.Recovering when !IsComingBack(mainResult, status):
-                await SuperviseFallbackAsync(fallbackStatus);
+                await _fallback.SuperviseAsync(fallbackStatus);
                 break;
         }
     }
@@ -170,7 +169,7 @@ public class PairStateMachine
     /// True if Warden may try to start the main service now. Without a working fallback, this is urgent.
     /// </summary>
     private bool IsRecoveryDue => _policy.AutomaticRecovery && !_mainTarget.IsObserveOnly
-        && _recoverySchedule.IsDue(isUrgent: _fallbackFailureReported || _fallbackTarget.IsObserveOnly);
+        && _recoverySchedule.IsDue(isUrgent: !_fallback.IsAvailable);
 
     /// <summary>
     /// True if the main service is running or starting. Then the fallback is not supervised, because someone
@@ -241,29 +240,18 @@ public class PairStateMachine
     private async Task FailOverAsync()
     {
         await TryAsync("stop main target", () => _mainTarget.StopAsync());
-
-        // An unhealthy fallback that is already running needs a fresh start, for example if it did not get its port before.
-        if (LastFallbackHealth == HealthStatus.Crashed)
-            await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
-
-        _fallbackChecks.Reset();
-        _fallbackStarts.Reset();
-        _fallbackStops.Reset();
-        _fallbackFailureReported = false;
-        _fallbackMayBeRestarted = false;
-        _fallbackStopFailed = false;
-        Exception? startError = await TryStartFallbackAsync();
+        Exception? fallbackError = await _fallback.StartForFailoverAsync(LastFallbackHealth);
 
         _recoverySchedule.RegisterFailure();
         _recoveryFailureReported = false;
 
         string fallbackResult = _fallbackTarget.IsObserveOnly ? "There is no fallback that Warden can start."
-            : startError is null ? "The fallback has been started."
+            : fallbackError is null ? "The fallback has been started."
             : "The fallback could not be started.";
         await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. {fallbackResult} {DescribeWayBack()}");
 
-        if (startError is not null)
-            await ReportFallbackStartFailureAsync(startError);
+        if (fallbackError is not null)
+            await _fallback.ReportStartFailureAsync(fallbackError);
     }
 
     /// <summary>
@@ -289,21 +277,13 @@ public class PairStateMachine
             : $"It could not be started ({_mainStartError.Message}).";
 
         await TryAsync("stop main target", () => _mainTarget.StopAsync());
-
-        // Normally, the fallback is still running, but someone may have stopped it to switch back by hand.
-        // If it is already known to have failed, the supervision starts it when the next attempt is due.
-        Exception? fallbackError = null;
-        if (!_fallbackFailureReported)
-        {
-            _fallbackChecks.Reset();
-            fallbackError = await TryStartFallbackAsync();
-        }
+        Exception? fallbackError = await _fallback.EnsureStartedAsync();
 
         _recoverySchedule.RegisterFailure();
         await ReportRecoveryFailureAsync(reason);
 
         if (fallbackError is not null)
-            await ReportFallbackStartFailureAsync(fallbackError);
+            await _fallback.ReportStartFailureAsync(fallbackError);
     }
 
     /// <summary>
@@ -344,140 +324,11 @@ public class PairStateMachine
     {
         _recoverySchedule.RegisterRecovery();
 
-        Exception? stopError = await TryStopFallbackAsync();
+        Exception? stopError = await _fallback.TryStopAsync();
         await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.");
 
         if (stopError is not null)
-            await ReportFailedFallbackStopAsync(stopError);
-    }
-
-    /// <summary>
-    /// Stops a fallback that is running although the main service is stable, for example after a restart of the server.
-    /// Otherwise, both services could do the same work. A failed stop is repeated with growing pauses.
-    /// </summary>
-    private async Task StopUnneededFallbackAsync(HealthStatus status)
-    {
-        if (_fallbackStopFailed && status == HealthStatus.Stopped)
-        {
-            _fallbackStopFailed = false;
-            await NotifyAsync(OnFallbackStoppedAsync, $"The fallback for {Name} is no longer running.");
-        }
-
-        // After a failed stop, the fallback may still be running even if its check fails.
-        bool mayBeRunning = _fallbackStopFailed || status is HealthStatus.Running or HealthStatus.Paused;
-        if (!mayBeRunning || _fallbackTarget.IsObserveOnly || !_fallbackStops.IsDue)
-            return;
-
-        Exception? stopError = await TryStopFallbackAsync();
-        if (stopError is not null)
-        {
-            await ReportFailedFallbackStopAsync(stopError);
-            return;
-        }
-
-        _fallbackStopFailed = false;
-        await NotifyAsync(OnFallbackStoppedAsync, $"The fallback for {Name} was running although the main service is healthy. Warden has stopped it.");
-    }
-
-    /// <summary>
-    /// Tries to stop the fallback and counts the attempt for the pauses between attempts.
-    /// </summary>
-    private Task<Exception?> TryStopFallbackAsync()
-    {
-        _fallbackStops.RegisterAttempt();
-        return TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
-    }
-
-    /// <summary>
-    /// Reports that the fallback could not be stopped, but only once until it is stopped or the next failover begins.
-    /// </summary>
-    private async Task ReportFailedFallbackStopAsync(Exception error)
-    {
-        if (_fallbackStopFailed)
-            return;
-
-        _fallbackStopFailed = true;
-        await NotifyAsync(OnFallbackStopFailedAsync, $"The fallback for {Name} could not be stopped ({error.Message}). "
-            + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it.");
-    }
-
-    /// <summary>
-    /// Watches the fallback while it replaces the main service. If it fails, this is reported once
-    /// and Warden keeps trying to start it, with growing pauses between the attempts.
-    /// </summary>
-    private async Task SuperviseFallbackAsync(HealthStatus status)
-    {
-        switch (_fallbackChecks.Add(status))
-        {
-            case CheckResult.Success:
-                if (_fallbackChecks.Successes >= _policy.RecoveryThreshold)
-                    await HandleStableFallbackAsync();
-                break;
-
-            case CheckResult.Failure:
-                // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
-                if (_fallbackFailureReported || _fallbackChecks.Failures >= _policy.FailureThreshold)
-                    await HandleFailedFallbackAsync(status);
-                break;
-        }
-    }
-
-    private async Task HandleStableFallbackAsync()
-    {
-        _fallbackStarts.Reset();
-        _fallbackMayBeRestarted = true;
-
-        if (!_fallbackFailureReported)
-            return;
-
-        _fallbackFailureReported = false;
-        await NotifyAsync(OnFallbackRecoveredAsync, $"The fallback for {Name} is running again.");
-    }
-
-    private async Task HandleFailedFallbackAsync(HealthStatus status)
-    {
-        await ReportFallbackFailureAsync($"The fallback for {Name} is down (status: {status}).");
-
-        if (!_fallbackStarts.IsDue)
-            return;
-
-        // If the fallback is running but hangs, starting it would have no effect, so it is stopped first. This happens
-        // only once, and only if it was stable before. Otherwise, it may still be starting, or the cause is elsewhere.
-        bool hangs = status is not (HealthStatus.Stopped or HealthStatus.Paused);
-        if (hangs && _fallbackMayBeRestarted)
-        {
-            _fallbackMayBeRestarted = false;
-            await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
-        }
-
-        await TryStartFallbackAsync();
-    }
-
-    /// <summary>
-    /// Tries to start the fallback and counts the attempt for the pauses between attempts.
-    /// </summary>
-    private Task<Exception?> TryStartFallbackAsync()
-    {
-        _fallbackStarts.RegisterAttempt();
-        return TryAsync("start fallback target", () => _fallbackTarget.StartAsync());
-    }
-
-    private Task ReportFallbackStartFailureAsync(Exception error)
-        => ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({error.Message}).");
-
-    /// <summary>
-    /// Reports a failure of the fallback, but only once until it is stable again or the next failover begins.
-    /// </summary>
-    private async Task ReportFallbackFailureAsync(string reason)
-    {
-        if (_fallbackFailureReported)
-            return;
-
-        _fallbackFailureReported = true;
-        string nextStep = _fallbackTarget.IsObserveOnly
-            ? "Warden can only check the fallback, not start it."
-            : "Warden keeps trying to start the fallback.";
-        await NotifyAsync(OnFallbackFailedAsync, $"{reason} The service may be unavailable. {nextStep}");
+            await _fallback.ReportStopFailureAsync(stopError);
     }
 
     /// <summary>
