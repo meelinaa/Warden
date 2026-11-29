@@ -1,0 +1,295 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using Moq;
+using Warden.Application.Notifications;
+using Warden.Tests.TestDoubles;
+
+namespace Warden.Tests.Application.Notifications;
+
+public class PairAlertsTests
+{
+    private const string Crashed = "MAIN SERVICE CRASHED";
+    private const string Recovered = "SERVICE RECOVERED";
+    private const string Summary = "REPEATED ALERTS";
+
+    private static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan Tick = TimeSpan.FromTicks(1);
+
+    private readonly Mock<IEmailNotifier> _emailNotifierMock = new();
+    private readonly CapturingLogger<PairAlerts> _logger = new();
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 29, 18, 0, 0, TimeSpan.Zero));
+    private readonly List<(string Subject, string Message)> _emails = [];
+
+    public PairAlertsTests()
+    {
+        _time.SetLocalTimeZone(TimeZoneInfo.Utc);
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string message) =>
+            {
+                _emails.Add((subject, message));
+                return Task.CompletedTask;
+            });
+    }
+
+    private PairAlerts CreateAlerts(TimeSpan? cooldown = null)
+        => new("TestPair", cooldown ?? Cooldown, _emailNotifierMock.Object, _logger, _time);
+
+    private static async Task SendAsync(PairAlerts alerts, string subject, int times)
+    {
+        for (var i = 1; i <= times; i++)
+            await alerts.SendAsync(subject, $"{subject} number {i}");
+    }
+
+    /// <summary>
+    /// Waits for all emails that are being sent and returns their subjects.
+    /// </summary>
+    private async Task<IEnumerable<string>> GetSubjectsAsync(PairAlerts alerts)
+    {
+        await alerts.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+        return _emails.Select(email => email.Subject);
+    }
+
+    // [B]OUNDARY: The first three alerts of a kind are sent at once, the next ones are collected. Other kinds are not affected.
+    [Fact]
+    public async Task SendAsync_CollectsAlerts_AfterThreeOfTheSameKind()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+
+        // Act
+        await SendAsync(sut, Crashed, times: 5);
+        await SendAsync(sut, Recovered, times: 1);
+
+        // Assert
+        Assert.Equal([Crashed, Crashed, Crashed, Recovered], await GetSubjectsAsync(sut));
+        Assert.Equal("MAIN SERVICE CRASHED number 3", _emails[2].Message);
+    }
+
+    // [B]OUNDARY: The summary is sent exactly when the cooldown has passed since the first collected alert
+    [Fact]
+    public async Task SendDueSummary_SendsCollectedAlerts_AfterCooldown()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        await SendAsync(sut, Crashed, times: 3);
+        await SendAsync(sut, Recovered, times: 3);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await SendAsync(sut, Crashed, times: 2);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await SendAsync(sut, Recovered, times: 1);
+
+        // Act
+        _time.Advance(TimeSpan.FromMinutes(9) - Tick);
+        sut.SendDueSummary();
+        var emailsBeforeCooldown = (await GetSubjectsAsync(sut)).Count();
+        _time.Advance(Tick);
+        sut.SendDueSummary();
+        sut.SendDueSummary(); // Must not send it twice
+
+        // Assert
+        Assert.Equal(6, emailsBeforeCooldown);
+        Assert.Equal(7, (await GetSubjectsAsync(sut)).Count());
+        Assert.Equal(Summary, _emails[6].Subject);
+        Assert.Equal(
+            [
+                "These alerts for TestPair were repeated so often that they are sent together (since 2026-11-29 18:02:00 +00:00):",
+                "- 2 x MAIN SERVICE CRASHED",
+                "- 1 x SERVICE RECOVERED",
+                "",
+                "The latest alert was SERVICE RECOVERED at 2026-11-29 18:03:00 +00:00:",
+                "SERVICE RECOVERED number 1",
+                "",
+                "All alerts are also in the log."
+            ],
+            _emails[6].Message.Split(Environment.NewLine));
+    }
+
+    // [C]ROSS-CHECK: The summary names the latest alert, even if it was already sent. Otherwise, it would show an outdated state.
+    [Fact]
+    public async Task SendDueSummary_NamesLatestAlert_EvenIfItWasSentAtOnce()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        await SendAsync(sut, Crashed, times: 4);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await SendAsync(sut, Recovered, times: 1);
+
+        // Act
+        _time.Advance(Cooldown);
+        sut.SendDueSummary();
+
+        // Assert
+        Assert.Equal([Crashed, Crashed, Crashed, Recovered, Summary], await GetSubjectsAsync(sut));
+        Assert.Contains("- 1 x MAIN SERVICE CRASHED", _emails[4].Message);
+        Assert.Contains("The latest alert was SERVICE RECOVERED at 2026-11-29 18:01:00", _emails[4].Message);
+    }
+
+    // [B]OUNDARY: After exactly one cooldown, alerts are sent at once again
+    [Fact]
+    public async Task SendAsync_SendsAlertsAtOnceAgain_AfterCooldown()
+    {
+        foreach (var (pause, expectedEmails) in new[] { (Cooldown - Tick, 3), (Cooldown, 4) })
+        {
+            // Arrange
+            _emails.Clear();
+            var sut = CreateAlerts();
+            await SendAsync(sut, Crashed, times: 3);
+            _time.Advance(pause);
+
+            // Act
+            await SendAsync(sut, Crashed, times: 1);
+
+            // Assert
+            Assert.Equal(expectedEmails, (await GetSubjectsAsync(sut)).Count());
+        }
+    }
+
+    // [C]ROSS-CHECK: While alerts are being collected, newer ones of this kind must not overtake them
+    [Fact]
+    public async Task SendAsync_KeepsCollecting_UntilSummaryIsSent()
+    {
+        // Arrange: The first alerts are sent at 0 minutes. The fourth one is collected at 9 minutes, so the summary is due at 19 minutes.
+        var sut = CreateAlerts();
+        await SendAsync(sut, Crashed, times: 3);
+        _time.Advance(TimeSpan.FromMinutes(9));
+        await SendAsync(sut, Crashed, times: 1);
+
+        // Act
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await SendAsync(sut, Crashed, times: 1);
+        var emailsBeforeSummary = (await GetSubjectsAsync(sut)).Count();
+        _time.Advance(TimeSpan.FromMinutes(8));
+        sut.SendDueSummary();
+
+        // Assert
+        Assert.Equal(3, emailsBeforeSummary);
+        Assert.Equal([Crashed, Crashed, Crashed, Summary], await GetSubjectsAsync(sut));
+        Assert.Contains("- 2 x MAIN SERVICE CRASHED", _emails[3].Message);
+    }
+
+    // [C]ROSS-CHECK: If the alerts go on after the summary, they are collected again. After a quiet cooldown, they are sent at once.
+    [Fact]
+    public async Task SendAsync_CollectsAgainAfterSummary_UntilItIsQuiet()
+    {
+        // Arrange: The first summary is sent after 10 minutes
+        var sut = CreateAlerts();
+        await SendAsync(sut, Crashed, times: 4);
+        _time.Advance(Cooldown);
+        sut.SendDueSummary();
+
+        // Act
+        _time.Advance(Cooldown - Tick);
+        await SendAsync(sut, Crashed, times: 1);
+        var emailsDuringCooldown = (await GetSubjectsAsync(sut)).Count();
+        _time.Advance(Cooldown);
+        sut.SendDueSummary();
+        _time.Advance(Cooldown);
+        await SendAsync(sut, Crashed, times: 1);
+
+        // Assert
+        Assert.Equal(4, emailsDuringCooldown);
+        Assert.Equal([Crashed, Crashed, Crashed, Summary, Summary, Crashed], await GetSubjectsAsync(sut));
+    }
+
+    // [R]IGHT: An unstable service no longer floods the inbox. Here, it changes its state 144 times in one hour.
+    [Fact]
+    public async Task UnstableService_CausesOnlyFewEmails()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+
+        // Act
+        for (var second = 0; second < 3600; second += 5)
+        {
+            if (second % 25 == 0)
+                await sut.SendAsync(second % 50 == 0 ? Crashed : Recovered, "");
+            sut.SendDueSummary();
+            _time.Advance(TimeSpan.FromSeconds(5));
+        }
+
+        // Assert
+        var subjects = (await GetSubjectsAsync(sut)).ToList();
+        Assert.Equal(11, subjects.Count);
+        Assert.Equal(5, subjects.Count(s => s == Summary));
+    }
+
+    // [B]OUNDARY: With a cooldown of 0, every alert is sent at once
+    [Fact]
+    public async Task SendAsync_SendsEveryAlertAtOnce_WithoutCooldown()
+    {
+        // Arrange
+        var sut = CreateAlerts(TimeSpan.Zero);
+
+        // Act
+        await SendAsync(sut, Crashed, times: 10);
+        sut.SendDueSummary();
+
+        // Assert
+        Assert.Equal(Enumerable.Repeat(Crashed, 10), await GetSubjectsAsync(sut));
+    }
+
+    // [R]IGHT: Every alert is in the log at once, even if its email is sent later
+    [Fact]
+    public async Task SendAsync_LogsEveryAlert()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+
+        // Act
+        await SendAsync(sut, Crashed, times: 5);
+
+        // Assert
+        var messages = _logger.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
+        Assert.Equal(5, messages.Count);
+        Assert.Equal("Alert for pair 'TestPair': MAIN SERVICE CRASHED. MAIN SERVICE CRASHED number 5", messages[4]);
+    }
+
+    // [R]IGHT: Slow emails do not delay the health checks, and they arrive in the right order
+    [Fact]
+    public async Task SendAsync_DoesNotWaitForEmails_ButKeepsTheirOrder()
+    {
+        // Arrange: The first email only arrives when the test allows it
+        var firstEmail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Returns(async (string _, string subject, string message) =>
+            {
+                await firstEmail.Task;
+                _emails.Add((subject, message));
+            });
+        var sut = CreateAlerts();
+
+        // Act
+        var first = sut.SendAsync(Crashed, "");
+        var second = sut.SendAsync(Recovered, "");
+        await Task.Delay(50); // Enough time for the second email to overtake the first one
+        var completedBeforeFirstEmail = (first.IsCompleted, second.IsCompleted, _emails.Count);
+        firstEmail.SetResult();
+
+        // Assert
+        Assert.Equal((true, true, 0), completedBeforeFirstEmail);
+        Assert.Equal([Crashed, Recovered], await GetSubjectsAsync(sut));
+    }
+
+    // [E]RROR: If an email cannot be sent, this is logged and the next ones are still sent
+    [Fact]
+    public async Task SendAsync_LogsFailedEmail_AndSendsNextOne()
+    {
+        // Arrange
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .ThrowsAsync(new Exception("SMTP down"));
+        var sut = CreateAlerts();
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        await sut.SendAsync(Recovered, "");
+
+        // Assert
+        Assert.Equal([Recovered], await GetSubjectsAsync(sut));
+        var error = Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("TestPair", error.Message);
+        Assert.Equal("SMTP down", error.Exception?.Message);
+    }
+}

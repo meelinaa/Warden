@@ -33,6 +33,7 @@ Warden is driven by `appsettings.json`:
 
 ```json
 "MonitorSettings": {
+  "AlertCooldownMinutes": 10,
   "Smtp": {
     "Host": "localhost",
     "Port": 1025,
@@ -76,6 +77,10 @@ Warden is driven by `appsettings.json`:
 ```
 
 **Supported `Type` values:** `WindowsService`, `Docker`, `Ping`, `None`
+
+| Setting (for all pairs) | Default | Meaning |
+|-------------------------|---------|---------|
+| `AlertCooldownMinutes` | `10` | Protects against a flood of emails. During this time, the first three alerts of the same kind are sent at once for each pair. Further ones are sent together in one email after this time ("REPEATED ALERTS"). Other alerts are still sent at once. With `0`, every alert is sent at once. The log always contains all alerts right away. |
 
 | Setting (per pair) | Default | Meaning |
 |--------------------|---------|---------|
@@ -259,6 +264,7 @@ Example response:
 **Fire-and-forget for email dispatch**
 - Polly retries (2s + 4s + 8s) would block the monitoring tick for up to 14s if awaited
 - `Task.Run` decouples SMTP dispatch from the health-check cycle; failures still reach the logger
+- The emails of a pair are sent one after another, so they arrive in the right order
 
 **Dedicated timeout token for Docker operations**
 - The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`

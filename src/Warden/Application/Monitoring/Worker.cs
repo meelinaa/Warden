@@ -12,10 +12,12 @@ namespace Warden.Application.Monitoring;
 /// Background worker service that initializes and manages the monitoring loops for all configured monitor pairs.
 /// This service is essential for keeping the state machines ticking and the application running continually.
 /// </summary>
-public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, IMonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier) : BackgroundService
+public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, IMonitorTargetFactory targetFactory, PairManager pairManager, IEmailNotifier emailNotifier,
+    TimeProvider? timeProvider = null) : BackgroundService
 {
     private readonly ILogger<Worker> _logger = logger;
     private readonly IEmailNotifier _emailNotifier = emailNotifier;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <summary>
     /// Executes the background service logic, reading monitor pairs from the configuration and starting their loops.
@@ -62,7 +64,8 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
 
         IMonitorTarget mainTarget = targetFactory.Create(pair.Main);
         IMonitorTarget fallbackTarget = targetFactory.Create(pair.Fallback);
-        PairStateMachine stateMachine = CreatePair(pair, mainTarget, fallbackTarget);
+        PairAlerts alerts = CreateAlerts(pair.Name);
+        PairStateMachine stateMachine = CreatePair(pair, mainTarget, fallbackTarget, alerts);
         
         pairManager.Register(pair.Name, stateMachine);
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
@@ -83,9 +86,11 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
                 _logger.LogError(ex, "Error occurred while processing pair: {PairName}", pair.Name);
             }
 
+            alerts.SendDueSummary();
+
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(pair.HealthCheckIntervalSeconds), ct);
+                await Task.Delay(TimeSpan.FromSeconds(pair.HealthCheckIntervalSeconds), _timeProvider, ct);
             }
             catch (OperationCanceledException)
             {
@@ -94,17 +99,20 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         }
     }
 
-    public PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback)
-    {
-        var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.ToPolicy());
+    public PairAlerts CreateAlerts(string pairName)
+        => new(pairName, TimeSpan.FromMinutes(options.Value.AlertCooldownMinutes), _emailNotifier, _logger, _timeProvider);
 
-        stateMachine.OnMainServiceCrashedAsync += (sender, message) => SendAlertInBackground(sender.Name, "MAIN SERVICE CRASHED", message);
-        stateMachine.OnMainServiceRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "SERVICE RECOVERED", message);
-        stateMachine.OnRecoveryFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "RECOVERY FAILED", message);
-        stateMachine.OnFallbackFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK FAILED", message);
-        stateMachine.OnFallbackRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK RECOVERED", message);
-        stateMachine.OnFallbackStoppedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK STOPPED", message);
-        stateMachine.OnFallbackStopFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK NOT STOPPED", message);
+    public PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback, PairAlerts alerts)
+    {
+        var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.ToPolicy(), _timeProvider);
+
+        stateMachine.OnMainServiceCrashedAsync += (_, message) => alerts.SendAsync("MAIN SERVICE CRASHED", message);
+        stateMachine.OnMainServiceRecoveredAsync += (_, message) => alerts.SendAsync("SERVICE RECOVERED", message);
+        stateMachine.OnRecoveryFailedAsync += (_, message) => alerts.SendAsync("RECOVERY FAILED", message);
+        stateMachine.OnFallbackFailedAsync += (_, message) => alerts.SendAsync("FALLBACK FAILED", message);
+        stateMachine.OnFallbackRecoveredAsync += (_, message) => alerts.SendAsync("FALLBACK RECOVERED", message);
+        stateMachine.OnFallbackStoppedAsync += (_, message) => alerts.SendAsync("FALLBACK STOPPED", message);
+        stateMachine.OnFallbackStopFailedAsync += (_, message) => alerts.SendAsync("FALLBACK NOT STOPPED", message);
 
         stateMachine.OnOperationFailedAsync += (sender, message) =>
         {
@@ -113,24 +121,5 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         };
 
         return stateMachine;
-    }
-
-    /// <summary>
-    /// Sends an alert in the background (fire and forget), so SMTP retries never delay the health checks.
-    /// </summary>
-    private Task SendAlertInBackground(string pairName, string subject, string message)
-    {
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await _emailNotifier.SendAlertAsync(pairName, subject, message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Background email send failed for pair '{PairName}'", pairName);
-            }
-        });
-        return Task.CompletedTask;
     }
 }

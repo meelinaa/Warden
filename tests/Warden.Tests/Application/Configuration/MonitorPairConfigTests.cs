@@ -38,6 +38,26 @@ public class MonitorPairConfigTests
         Assert.Equal(expected, pair.ToPolicy());
     }
 
+    // [R]IGHT: The cooldown for alerts can be changed for all pairs
+    [Theory]
+    [InlineData(null, 10)]
+    [InlineData("0", 0)]
+    [InlineData("30", 30)]
+    public void AlertCooldown_IsReadFromConfiguration(string? value, int expected)
+    {
+        // Arrange
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Smtp:Host"] = "localhost" })
+            .AddInMemoryCollection(value is null ? [] : new Dictionary<string, string?> { ["AlertCooldownMinutes"] = value })
+            .Build();
+
+        // Act
+        var settings = configuration.Get<MonitorSettings>()!;
+
+        // Assert
+        Assert.Equal(expected, settings.AlertCooldownMinutes);
+    }
+
     // [B]OUNDARY: Without settings, a single failed check or a slow start must not cause a failover
     [Fact]
     public void ToPolicy_HasSafeDefaults()

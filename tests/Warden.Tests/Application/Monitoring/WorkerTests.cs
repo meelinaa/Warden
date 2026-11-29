@@ -4,6 +4,7 @@ using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
@@ -49,6 +50,9 @@ public class WorkerTests
         _sut = new Worker(_loggerMock.Object, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
     }
 
+    private PairStateMachine CreatePair(MonitorPairConfig pair, IMonitorTarget main, IMonitorTarget fallback)
+        => _sut.CreatePair(pair, main, fallback, _sut.CreateAlerts(pair.Name));
+
     // [R]IGHT: CreatePair constructs machine and wires up events correctly
     [Fact]
     public async Task CreatePair_WiresUpEvents_WhichCallEmailNotifier()
@@ -58,7 +62,7 @@ public class WorkerTests
         var fallbackTarget = Mock.Of<IMonitorTarget>();
 
         // Act
-        var machine = _sut.CreatePair(new MonitorPairConfig { Name = "EventTestPair" }, mainTarget, fallbackTarget);
+        var machine = CreatePair(new MonitorPairConfig { Name = "EventTestPair" }, mainTarget, fallbackTarget);
 
         // Trigger the internal event by firing the state machine to FallbackActive
         // We can just call FireAsync because Warden.Tests has InternalsVisibleTo
@@ -80,7 +84,7 @@ public class WorkerTests
         // Arrange
         var mainMock = new Mock<IMonitorTarget>();
         var pair = new MonitorPairConfig { Name = "ThresholdPair", FailureThreshold = 2, RecoveryThreshold = 3 };
-        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        var machine = CreatePair(pair, mainMock.Object, new NoOpMonitor());
         await machine.FireAsync(PairTrigger.Initialized);
 
         async Task<PairState> TickAsync(HealthStatus mainStatus)
@@ -114,7 +118,7 @@ public class WorkerTests
             .Setup(e => e.SendAlertAsync("RecoveryPair", "SERVICE RECOVERED", It.IsAny<string>()))
             .Returns(() => { mailSent.TrySetResult(); return Task.CompletedTask; });
         var pair = new MonitorPairConfig { Name = "RecoveryPair", FailureThreshold = 1, RecoveryThreshold = 1 };
-        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        var machine = CreatePair(pair, mainMock.Object, new NoOpMonitor());
         await machine.FireAsync(PairTrigger.Initialized);
 
         // Act
@@ -140,7 +144,7 @@ public class WorkerTests
             .Setup(e => e.SendAlertAsync("RecoveryPair", "RECOVERY FAILED", It.IsAny<string>()))
             .Returns(() => { mailSent.TrySetResult(); return Task.CompletedTask; });
         var pair = new MonitorPairConfig { Name = "RecoveryPair", FailureThreshold = 1, RecoveryThreshold = 1 };
-        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        var machine = CreatePair(pair, mainMock.Object, new NoOpMonitor());
         await machine.FireAsync(PairTrigger.Initialized);
 
         // Act
@@ -162,7 +166,7 @@ public class WorkerTests
             .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
         var fallback = new FakeMonitorTarget(HealthStatus.Stopped) { StartError = new Exception("port in use") };
         var pair = new MonitorPairConfig { Name = "FallbackPair", FailureThreshold = 1, RecoveryThreshold = 1 };
-        var machine = _sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Crashed), fallback);
+        var machine = CreatePair(pair, new FakeMonitorTarget(HealthStatus.Crashed), fallback);
         await machine.FireAsync(PairTrigger.Initialized);
 
         // Act
@@ -187,7 +191,7 @@ public class WorkerTests
             .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
         var fallback = new FakeMonitorTarget(HealthStatus.Running) { StopError = new Exception("access denied") };
         var pair = new MonitorPairConfig { Name = "ParallelPair", RecoveryThreshold = 1 };
-        var machine = _sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Running), fallback);
+        var machine = CreatePair(pair, new FakeMonitorTarget(HealthStatus.Running), fallback);
         await machine.FireAsync(PairTrigger.Initialized);
 
         // Act
@@ -212,7 +216,7 @@ public class WorkerTests
             .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
             .ThrowsAsync(new Exception("SMTP down"));
 
-        var machine = _sut.CreatePair(new MonitorPairConfig { Name = "ExceptionTestPair" }, mainTarget, fallbackTarget);
+        var machine = CreatePair(new MonitorPairConfig { Name = "ExceptionTestPair" }, mainTarget, fallbackTarget);
 
         // Act - Should not throw an unhandled exception
         await machine.FireAsync(PairTrigger.Initialized);
@@ -225,6 +229,45 @@ public class WorkerTests
         // Assert
         _emailNotifierMock.Verify(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
         // Verify logger was called (Serilog extension methods are complex to mock perfectly, but we can verify ILogger.Log was called if we mock ILogger correctly, though Mock<ILogger> is tricky. We'll skip strict logger verification here and just ensure no crash occurs).
+    }
+
+    // [R]IGHT: The monitoring loop sends the collected alerts of an unstable service. The cooldown comes from the configuration.
+    [Fact]
+    public async Task ExecuteAsync_SendsSummary_WhenAlertsAreRepeated()
+    {
+        // Arrange: The main service fails with every third check, so the pair switches all the time
+        var checks = 0;
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Interlocked.Increment(ref checks) % 3 == 1 ? HealthStatus.Crashed : HealthStatus.Running);
+        var subjects = new ConcurrentQueue<string>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
+
+        _optionsMock.Object.Value.AlertCooldownMinutes = 1; // The default would be 10
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.RecoveryThreshold = 1;
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+        var time = new FakeTimeProvider();
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next check
+            return subjects.Contains("REPEATED ALERTS");
+        });
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(3, subjects.Count(s => s == "MAIN SERVICE CRASHED"));
+        Assert.Equal(3, subjects.Count(s => s == "SERVICE RECOVERED"));
+        Assert.Equal("REPEATED ALERTS", subjects.ElementAt(6));
+        Assert.InRange(time.GetUtcNow() - time.Start, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
     }
 
     // [R]IGHT: ExecuteAsync registers pairs and starts loop
