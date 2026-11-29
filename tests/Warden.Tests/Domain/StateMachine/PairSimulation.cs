@@ -17,6 +17,8 @@ public abstract class PairSimulation
     protected readonly FakeMonitorTarget _fallback = new(HealthStatus.Stopped);
     protected readonly FakeTimeProvider _time = new();
     protected readonly List<string> _crashes = [];
+    protected readonly List<string> _mainRecoveries = [];
+    protected readonly List<string> _failedRecoveries = [];
     protected readonly List<string> _failures = [];
     protected readonly List<string> _recoveries = [];
     protected readonly List<string> _fallbackStops = [];
@@ -29,6 +31,8 @@ public abstract class PairSimulation
     {
         var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
         machine.OnMainServiceCrashedAsync += Record(_crashes);
+        machine.OnMainServiceRecoveredAsync += Record(_mainRecoveries);
+        machine.OnRecoveryFailedAsync += Record(_failedRecoveries);
         machine.OnFallbackFailedAsync += Record(_failures);
         machine.OnFallbackRecoveredAsync += Record(_recoveries);
         machine.OnFallbackStoppedAsync += Record(_fallbackStops);
@@ -44,11 +48,15 @@ public abstract class PairSimulation
     protected async Task FailOverAsync(PairStateMachine machine)
     {
         _main.Status = HealthStatus.Crashed;
+        await TickUntilAsync(machine, PairState.FallbackActive);
+    }
 
-        for (var i = 0; i < 10 && machine.CurrentState != PairState.FallbackActive; i++)
+    protected async Task TickUntilAsync(PairStateMachine machine, PairState state)
+    {
+        for (var i = 0; i < 1000 && machine.CurrentState != state; i++)
             await TickAsync(machine);
 
-        Assert.Equal(PairState.FallbackActive, machine.CurrentState);
+        Assert.Equal(state, machine.CurrentState);
     }
 
     protected async Task TickAsync(PairStateMachine machine, int times = 1)
@@ -58,6 +66,24 @@ public abstract class PairSimulation
             await machine.TickAsync(CancellationToken.None);
             _time.Advance(CheckInterval);
         }
+    }
+
+    /// <summary>
+    /// Performs ticks until the given time and returns when the target was started, in seconds since the beginning.
+    /// </summary>
+    protected async Task<List<double>> RecordStartsAsync(PairStateMachine machine, FakeMonitorTarget target, double untilSecond)
+    {
+        var starts = new List<double>();
+
+        while (Elapsed.TotalSeconds <= untilSecond)
+        {
+            var (startsBefore, second) = (target.Starts, Elapsed.TotalSeconds);
+            await TickAsync(machine);
+            if (target.Starts > startsBefore)
+                starts.Add(second);
+        }
+
+        return starts;
     }
 
     private static Func<PairStateMachine, string, Task> Record(List<string> messages)

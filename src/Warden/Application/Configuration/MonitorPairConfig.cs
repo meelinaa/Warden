@@ -29,12 +29,25 @@ public class MonitorPairConfig
     public int PendingTimeoutSeconds { get; set; } = (int)PairPolicy.Default.PendingTimeout.TotalSeconds;
 
     /// <summary>
+    /// True if Warden itself starts the main service again after a failover. Both services then run at the same time
+    /// until the main service is stable. Must be false if that is not possible, for example if both use the same port.
+    /// </summary>
+    public bool AutomaticRecovery { get; set; } = PairPolicy.Default.AutomaticRecovery;
+
+    /// <summary>
+    /// Pause between a failover and the first attempt to start the main service again. It doubles after each failure.
+    /// </summary>
+    public int RecoveryDelaySeconds { get; set; } = (int)PairPolicy.Default.RecoveryDelay.TotalSeconds;
+
+    /// <summary>
     /// Returns the settings that define when the pair switches between its targets.
     /// </summary>
     public PairPolicy ToPolicy() => new()
     {
         FailureThreshold = FailureThreshold,
         RecoveryThreshold = RecoveryThreshold,
-        PendingTimeout = TimeSpan.FromSeconds(PendingTimeoutSeconds)
+        PendingTimeout = TimeSpan.FromSeconds(PendingTimeoutSeconds),
+        AutomaticRecovery = AutomaticRecovery,
+        RecoveryDelay = TimeSpan.FromSeconds(RecoveryDelaySeconds)
     };
 }

@@ -104,7 +104,7 @@ public class PairStateMachineTests
         // Act 1: First tick, should go to Recovering
         await _sut.TickAsync(CancellationToken.None);
         Assert.Equal(PairState.Recovering, _sut.CurrentState);
-        _mainTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once, "Main should be started when entering Recovering state.");
+        _mainTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Never, "Main is already running and must not be started again.");
 
         // Act 2: Second tick, should go to Healthy and stop fallback
         await _sut.TickAsync(CancellationToken.None);
@@ -264,7 +264,9 @@ public class PairStateMachineTests
         new PairPolicy { RecoveryThreshold = 0 },
         new PairPolicy { RecoveryThreshold = -1 },
         new PairPolicy { PendingTimeout = TimeSpan.Zero },
-        new PairPolicy { PendingTimeout = TimeSpan.FromSeconds(-1) }
+        new PairPolicy { PendingTimeout = TimeSpan.FromSeconds(-1) },
+        new PairPolicy { RecoveryDelay = TimeSpan.Zero },
+        new PairPolicy { RecoveryDelay = TimeSpan.FromSeconds(-1) }
     };
 
     // [B]OUNDARY: Thresholds below 1 and times without a duration make no sense

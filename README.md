@@ -54,7 +54,9 @@ Warden is driven by `appsettings.json`:
       "HealthCheckIntervalSeconds": 5,
       "FailureThreshold": 3,
       "RecoveryThreshold": 2,
-      "PendingTimeoutSeconds": 60
+      "PendingTimeoutSeconds": 60,
+      "AutomaticRecovery": true,
+      "RecoveryDelaySeconds": 60
     },
     {
       "Name": "GooglePing",
@@ -79,14 +81,42 @@ Warden is driven by `appsettings.json`:
 |--------------------|---------|---------|
 | `HealthCheckIntervalSeconds` | `5` | Pause between two checks in seconds (at least `1`) |
 | `FailureThreshold` | `3` | Failed checks in a row before the fallback takes over. Until then, the pair is `Degraded` and nothing is switched. With `1`, the first failed check is enough. |
-| `RecoveryThreshold` | `2` | Successful checks in a row in `Recovering` before the fallback is stopped and the pair is `Healthy` again. A single failed check sends the pair back to `FallbackActive`. |
+| `RecoveryThreshold` | `2` | Successful checks in a row in `Recovering` before the fallback is stopped and the pair is `Healthy` again |
 | `PendingTimeoutSeconds` | `60` | How many seconds a target may be changing its status, for example while starting or stopping (at least `1`). After that, every check counts as failed. Use a higher value if a service needs longer to start, or if its Docker health check has a longer start period. |
+| `AutomaticRecovery` | `true` | After a failover, Warden itself starts the main service again. Set it to `false` if both services cannot run at the same time (see [Failover and Recovery](#-failover-and-recovery)). |
+| `RecoveryDelaySeconds` | `60` | Seconds between the failover and the first attempt to start the main service again (at least `1`). The pause doubles after each failure, up to 30 minutes. |
 
 With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
 
 Errors during a check also count as failed checks, for example if a container is missing or Docker cannot be reached. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
 
 If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its result: `unhealthy` is a failed check. If a `HealthCheckUrl` is configured as well, both checks must succeed. A container that Docker keeps restarting (`restarting`) also counts as failed.
+
+---
+
+## 🔁 Failover and Recovery
+
+| State | Meaning |
+|-------|---------|
+| `Healthy` | The main service does the work. The fallback is stopped. |
+| `Degraded` | Checks have failed, but fewer than `FailureThreshold` in a row. Nothing has been switched yet. |
+| `FallbackActive` | Warden has stopped the main service and started the fallback. |
+| `Recovering` | The main service has been started again, but has to prove that it is stable. Until then, the fallback keeps running. |
+
+**How Warden returns to the main service:**
+
+1. After the failover, Warden waits for `RecoveryDelaySeconds` and then starts the main service. If it is still running but hangs, Warden stops it first.
+2. The pair is now `Recovering`. Before the first successful check, the attempt only fails after `FailureThreshold` failed checks in a row, so the main service has time to start. After the first successful check, a single failed check is enough.
+3. After `RecoveryThreshold` successful checks in a row, Warden stops the fallback, and the pair is `Healthy` again.
+4. If the attempt fails, Warden stops the main service again and sends "RECOVERY FAILED". Further failed attempts in the same outage are only logged.
+
+- **Growing pauses:** After each failure, the pause doubles, up to 30 minutes. The pauses only start from the beginning once the pair has been healthy for 30 minutes. A service that keeps crashing is therefore not restarted all the time.
+- **No working fallback:** If the fallback has failed, or if Warden cannot start it (`Ping`, `None`), the pauses only grow from 5 seconds to 1 minute. With `None`, Warden simply restarts a failed service.
+- **`Ping` as main:** Warden cannot start it, but returns to it once the URL is available again.
+
+> ⚠️ **Both services run at the same time during a recovery.** If that is not possible, for example because both use the same port or would process the same data twice, set `AutomaticRecovery` to `false`. Warden then never starts the main service. To switch back by hand, stop Warden, stop the fallback, start the main service, and then start Warden again. If both services can run at the same time, it is enough to start the main service. Warden notices this and stops the fallback.
+
+> ⚠️ **Maintenance:** Stop Warden before you stop a main service on purpose. Otherwise, Warden starts the fallback, and with automatic recovery also the main service.
 
 ---
 
@@ -180,8 +210,9 @@ Example response:
 
 ### State machine stuck in FallbackActive
 
-- This means the Main service never reported `Running` after recovery
-- Check if the Main service process starts correctly outside of Warden
+- The main service could not be started, or it was not healthy afterwards. The reason is in the email "RECOVERY FAILED" and in the log.
+- If `AutomaticRecovery` is `false`, switch back by hand (see [Failover and Recovery](#-failover-and-recovery))
+- There can be up to 30 minutes between two attempts. If you have solved the problem, you can start the main service by hand at any time. Warden notices this with the next check.
 - Inspect `GET /api/v1/pairs/{name}` – `lastMainHealth` will show the current health reading
 
 ### Email "FALLBACK FAILED"
@@ -190,6 +221,7 @@ Example response:
 - Warden keeps trying to start the fallback: with the next check, then with pauses that grow from 5 seconds to 1 minute
 - If the fallback was stable and then hangs (it is running, but its health check fails), Warden restarts it once. If that does not help, the cause is probably elsewhere, for example a database. Check it manually.
 - A fallback that has never been stable is not restarted, because it may only need more time to start
+- As long as no fallback is working, Warden also tries to start the main service more often (unless `AutomaticRecovery` is `false`)
 - Once the fallback is stable again (`RecoveryThreshold`), Warden sends "FALLBACK RECOVERED"
 
 ### Email "FALLBACK STOPPED" or "FALLBACK NOT STOPPED"

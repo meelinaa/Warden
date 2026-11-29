@@ -17,7 +17,9 @@ public class MonitorPairConfigTests
                 ["MonitorPairs:0:Name"] = "OrderService",
                 ["MonitorPairs:0:FailureThreshold"] = "5",
                 ["MonitorPairs:0:RecoveryThreshold"] = "4",
-                ["MonitorPairs:0:PendingTimeoutSeconds"] = "90"
+                ["MonitorPairs:0:PendingTimeoutSeconds"] = "90",
+                ["MonitorPairs:0:AutomaticRecovery"] = "false",
+                ["MonitorPairs:0:RecoveryDelaySeconds"] = "300"
             })
             .Build();
 
@@ -29,7 +31,9 @@ public class MonitorPairConfigTests
         {
             FailureThreshold = 5,
             RecoveryThreshold = 4,
-            PendingTimeout = TimeSpan.FromSeconds(90)
+            PendingTimeout = TimeSpan.FromSeconds(90),
+            AutomaticRecovery = false,
+            RecoveryDelay = TimeSpan.FromSeconds(300)
         };
         Assert.Equal(expected, pair.ToPolicy());
     }
@@ -46,5 +50,7 @@ public class MonitorPairConfigTests
         Assert.Equal(3, policy.FailureThreshold);
         Assert.Equal(2, policy.RecoveryThreshold);
         Assert.Equal(TimeSpan.FromSeconds(60), policy.PendingTimeout);
+        Assert.True(policy.AutomaticRecovery);
+        Assert.Equal(TimeSpan.FromSeconds(60), policy.RecoveryDelay);
     }
 }

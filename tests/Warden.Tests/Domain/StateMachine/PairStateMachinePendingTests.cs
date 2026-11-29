@@ -8,7 +8,13 @@ namespace Warden.Tests.Domain.StateMachine;
 /// </summary>
 public class PairStateMachinePendingTests : PairSimulation
 {
-    private static readonly PairPolicy Policy = new() { FailureThreshold = 3, RecoveryThreshold = 2, PendingTimeout = TimeSpan.FromSeconds(60) };
+    private static readonly PairPolicy Policy = new()
+    {
+        FailureThreshold = 3,
+        RecoveryThreshold = 2,
+        PendingTimeout = TimeSpan.FromSeconds(60),
+        AutomaticRecovery = false
+    };
 
     // [B]OUNDARY: After exactly 60 seconds, the checks count as failed, and the third failed check causes the failover
     [Theory]

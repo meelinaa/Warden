@@ -125,6 +125,32 @@ public class WorkerTests
         await mailSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    // [R]IGHT: The admin learns that the return to the main service failed
+    [Fact]
+    public async Task CreatePair_SendsEmail_WhenRecoveryFails()
+    {
+        // Arrange
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.SetupSequence(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HealthStatus.Crashed)
+            .ReturnsAsync(HealthStatus.Running)
+            .ReturnsAsync(HealthStatus.Crashed);
+        var mailSent = new TaskCompletionSource();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("RecoveryPair", "RECOVERY FAILED", It.IsAny<string>()))
+            .Returns(() => { mailSent.TrySetResult(); return Task.CompletedTask; });
+        var pair = new MonitorPairConfig { Name = "RecoveryPair", FailureThreshold = 1, RecoveryThreshold = 1 };
+        var machine = _sut.CreatePair(pair, mainMock.Object, new NoOpMonitor());
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        // Act
+        for (var i = 0; i < 3; i++)
+            await machine.TickAsync(CancellationToken.None);
+
+        // Assert
+        await mailSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     // [R]IGHT: The admin learns that the fallback failed and when it is running again
     [Fact]
     public async Task CreatePair_SendsEmails_WhenFallbackFailsAndRecovers()
@@ -335,31 +361,30 @@ public class WorkerTests
     [Fact]
     public async Task ExecuteAsync_LogsErrorAndKeepsMonitoring_WhenTickFails()
     {
-        // Arrange: After a failover, the main target is healthy again, but starting it for the recovery fails.
-        // The state machine does not handle this error, so it reaches the worker.
-        var checks = 0;
-        var mainMock = new Mock<IMonitorTarget>();
-        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => Interlocked.Increment(ref checks) == 1 ? HealthStatus.Crashed : HealthStatus.Running);
-        mainMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("start failed"));
+        // Arrange: The state machine handles all errors from checking, starting and stopping targets.
+        // A bug elsewhere in a target is not handled, so it reaches the worker. It only occurs once.
+        var requests = 0;
+        var fallbackMock = new Mock<IMonitorTarget>();
+        fallbackMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
+        fallbackMock.Setup(m => m.IsObserveOnly)
+            .Returns(() => Interlocked.Increment(ref requests) == 1 ? throw new InvalidOperationException("bug in target") : true);
 
         var pair = _optionsMock.Object.Value.MonitorPairs[0];
-        pair.FailureThreshold = 1;
         pair.RecoveryThreshold = 1;
-        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
-        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(new FakeMonitorTarget(HealthStatus.Running));
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallbackMock.Object);
         var logger = new CapturingLogger<Worker>();
         var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
         await Wait.UntilAsync(() => logger.Entries.Any(e => e.Level == LogLevel.Error));
-        await Wait.UntilAsync(() => _pairManager.Get("TestPair")!.CurrentState == PairState.Healthy);
+        await Wait.UntilAsync(() => Volatile.Read(ref requests) >= 2); // The next tick
 
         // Assert
         var entry = Assert.Single(logger.Entries, e => e.Level >= LogLevel.Error);
         Assert.Contains("TestPair", entry.Message);
-        Assert.Equal("start failed", entry.Exception?.Message);
+        Assert.Equal("bug in target", entry.Exception?.Message);
         Assert.False(sut.ExecuteTask!.IsCompleted);
 
         await sut.StopAsync(CancellationToken.None);

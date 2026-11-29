@@ -9,7 +9,12 @@ namespace Warden.Tests.Domain.StateMachine;
 public class PairStateMachineFallbackTests : PairSimulation
 {
     private Task<PairStateMachine> CreateHealthyPairAsync(int failureThreshold = 3, int recoveryThreshold = 2)
-        => CreateHealthyPairAsync(new PairPolicy { FailureThreshold = failureThreshold, RecoveryThreshold = recoveryThreshold });
+        => CreateHealthyPairAsync(new PairPolicy
+        {
+            FailureThreshold = failureThreshold,
+            RecoveryThreshold = recoveryThreshold,
+            AutomaticRecovery = false
+        });
 
     // [E]RROR: A failed start is reported at once and repeated with the next check
     [Fact]
@@ -63,17 +68,9 @@ public class PairStateMachineFallbackTests : PairSimulation
         var machine = await CreateHealthyPairAsync(failureThreshold: 1);
         _fallback.StartError = new Exception("port in use");
         _main.Status = HealthStatus.Crashed;
-        var attempts = new List<double>();
 
         // Act
-        while (Elapsed <= TimeSpan.FromSeconds(200))
-        {
-            var startsBefore = _fallback.Starts;
-            var secondsSinceStart = Elapsed.TotalSeconds;
-            await TickAsync(machine);
-            if (_fallback.Starts > startsBefore)
-                attempts.Add(secondsSinceStart);
-        }
+        var attempts = await RecordStartsAsync(machine, _fallback, untilSecond: 200);
 
         // Assert
         Assert.Equal([0, 5, 10, 20, 40, 80, 140, 200], attempts);

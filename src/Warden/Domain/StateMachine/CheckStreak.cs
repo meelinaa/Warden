@@ -14,6 +14,11 @@ internal sealed class CheckStreak(TimeSpan pendingTimeout, TimeProvider timeProv
     public int Successes { get; private set; }
 
     /// <summary>
+    /// True if at least one check has been successful since the last reset.
+    /// </summary>
+    public bool HasSucceeded { get; private set; }
+
+    /// <summary>
     /// Evaluates and counts a check. A pending check interrupts successful checks, because the target is not stable.
     /// It does not interrupt failed checks, otherwise a service that keeps crashing and starting would never fail.
     /// </summary>
@@ -21,6 +26,7 @@ internal sealed class CheckStreak(TimeSpan pendingTimeout, TimeProvider timeProv
     {
         CheckResult result = Evaluate(status);
         Successes = result == CheckResult.Success ? Successes + 1 : 0;
+        HasSucceeded |= result == CheckResult.Success;
 
         if (result == CheckResult.Success)
             Failures = 0;
@@ -34,6 +40,7 @@ internal sealed class CheckStreak(TimeSpan pendingTimeout, TimeProvider timeProv
     {
         Failures = 0;
         Successes = 0;
+        HasSucceeded = false;
         _pendingSince = null;
     }
 

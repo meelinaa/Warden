@@ -100,6 +100,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
 
         stateMachine.OnMainServiceCrashedAsync += (sender, message) => SendAlertInBackground(sender.Name, "MAIN SERVICE CRASHED", message);
         stateMachine.OnMainServiceRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "SERVICE RECOVERED", message);
+        stateMachine.OnRecoveryFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "RECOVERY FAILED", message);
         stateMachine.OnFallbackFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK FAILED", message);
         stateMachine.OnFallbackRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK RECOVERED", message);
         stateMachine.OnFallbackStoppedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK STOPPED", message);

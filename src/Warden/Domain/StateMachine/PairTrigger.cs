@@ -11,5 +11,6 @@ public enum PairTrigger
     DegradedThresholdReached,
     ManualReset,
     HealthCheckOk,
+    RecoveryStarted,
     RecoveryConfirmed,
 }

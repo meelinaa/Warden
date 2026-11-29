@@ -15,8 +15,12 @@ public class PairStateMachine
     private readonly PairPolicy _policy;
     private readonly CheckStreak _mainChecks;
     private readonly CheckStreak _fallbackChecks;
+    private readonly RecoverySchedule _recoverySchedule;
     private readonly RetryBackoff _fallbackStarts;
     private readonly RetryBackoff _fallbackStops;
+    private bool _recoveryStartedByWarden;
+    private bool _recoveryFailureReported;
+    private Exception? _mainStartError;
     private bool _fallbackFailureReported;
     private bool _fallbackMayBeRestarted;
     private bool _fallbackStopFailed;
@@ -28,6 +32,7 @@ public class PairStateMachine
 
     public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
     public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
+    public event Func<PairStateMachine, string, Task>? OnRecoveryFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackRecoveredAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackStoppedAsync;
@@ -49,6 +54,7 @@ public class PairStateMachine
         ArgumentOutOfRangeException.ThrowIfLessThan(_policy.FailureThreshold, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(_policy.RecoveryThreshold, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_policy.PendingTimeout, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_policy.RecoveryDelay, TimeSpan.Zero);
 
         Name = name;
         _mainTarget = mainTarget;
@@ -57,6 +63,7 @@ public class PairStateMachine
         timeProvider ??= TimeProvider.System;
         _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
         _fallbackChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
+        _recoverySchedule = new RecoverySchedule(timeProvider, _policy.RecoveryDelay);
         _fallbackStarts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
         _fallbackStops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
 
@@ -80,24 +87,25 @@ public class PairStateMachine
             .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
             .Permit(PairTrigger.DegradedThresholdReached, PairState.FallbackActive);
 
-        // 4. FallbackActive: The main service has an issue.
-        // On entry, the defective main service is stopped and the fallback is spun up.
+        // 4. FallbackActive: The fallback replaces the main service.
         _machine.Configure(PairState.FallbackActive)
-            .OnEntryAsync(FailOverAsync)
-            // As soon as the main service reports OK again, initiate recovery.
+            .OnEntryFromAsync(PairTrigger.DegradedThresholdReached, FailOverAsync)
+            .OnEntryFromAsync(PairTrigger.HealthCheckFailed, AbortRecoveryAsync)
+            // Either Warden has started the main service again, or it is running without Warden's help.
+            .Permit(PairTrigger.RecoveryStarted, PairState.Recovering)
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
 
-        // 5. Recovering: The transitional phase. The main service is reporting back.
-        // Start the main service (if not already done) and wait to see if it remains stable.
+        // 5. Recovering: The main service has been started, but has to prove that it is stable.
+        // Until then, the fallback keeps running, so both services run at the same time.
         _machine.Configure(PairState.Recovering)
-            .OnEntryAsync(async () =>
+            .OnEntry(transition =>
             {
                 _mainChecks.Reset(); // Only checks made in this state count towards the recovery.
-                await _mainTarget.StartAsync();
+                _recoveryStartedByWarden = transition.Trigger == PairTrigger.RecoveryStarted;
             })
             // If it remains stable for enough checks in a row, go back to Healthy.
             .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
-            // A single failed check aborts the recovery. The fallback is still running.
+            // If it fails again, go back to the fallback.
             .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive);
     }
 
@@ -124,8 +132,9 @@ public class PairStateMachine
         ct.ThrowIfCancellationRequested();
 
         PairState previousState = _machine.State;
+        CheckResult mainResult = _mainChecks.Add(status);
 
-        switch (_mainChecks.Add(status))
+        switch (mainResult)
         {
             case CheckResult.Success:
                 await HandleSuccessfulCheckAsync();
@@ -140,16 +149,36 @@ public class PairStateMachine
         if (_machine.State != previousState)
             return;
 
-        if (previousState == PairState.FallbackActive)
-            await SuperviseFallbackAsync(fallbackStatus);
-        else if (previousState == PairState.Healthy && IsMainStable)
-            await StopUnneededFallbackAsync(fallbackStatus);
+        switch (previousState)
+        {
+            case PairState.Healthy when IsMainStable:
+                await StopUnneededFallbackAsync(fallbackStatus);
+                break;
+
+            case PairState.FallbackActive or PairState.Recovering when !IsComingBack(mainResult, status):
+                await SuperviseFallbackAsync(fallbackStatus);
+                break;
+        }
     }
 
     /// <summary>
     /// True after enough successful checks of the main service in a row.
     /// </summary>
     private bool IsMainStable => _mainChecks.Successes >= _policy.RecoveryThreshold;
+
+    /// <summary>
+    /// True if Warden may try to start the main service now. Without a working fallback, this is urgent.
+    /// </summary>
+    private bool IsRecoveryDue => _policy.AutomaticRecovery && !_mainTarget.IsObserveOnly
+        && _recoverySchedule.IsDue(isUrgent: _fallbackFailureReported || _fallbackTarget.IsObserveOnly);
+
+    /// <summary>
+    /// True if the main service is running or starting. Then the fallback is not supervised, because someone
+    /// may have stopped it on purpose to switch back by hand.
+    /// </summary>
+    private static bool IsComingBack(CheckResult result, HealthStatus status)
+        => result == CheckResult.Success
+        || (result == CheckResult.Pending && status is HealthStatus.StartPending or HealthStatus.ContinuePending);
 
     /// <summary>
     /// Checks a target. A check that throws counts as failed, so a faulty check can never block a failover.
@@ -168,11 +197,13 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Brings Degraded back to Healthy and starts the recovery in FallbackActive.
-    /// Recovering only ends after enough successful checks in a row.
+    /// Brings Degraded back to Healthy. In FallbackActive, the main service is running without Warden's help,
+    /// so the recovery begins. Recovering only ends after enough successful checks in a row.
     /// </summary>
     private async Task HandleSuccessfulCheckAsync()
     {
+        _mainStartError = null; // If the main service fails later, this was not the reason.
+
         if (_machine.CanFire(PairTrigger.HealthCheckOk))
             await _machine.FireAsync(PairTrigger.HealthCheckOk);
         else if (IsMainStable && _machine.CanFire(PairTrigger.RecoveryConfirmed))
@@ -180,11 +211,23 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Turns Healthy into Degraded and sends Recovering straight back to FallbackActive.
-    /// Degraded only leads to a failover after enough failed checks in a row.
+    /// Turns Healthy into Degraded. Degraded leads to a failover after enough failed checks in a row.
+    /// After the failover, Warden starts the main service again when it is due. If that does not work, it goes back.
     /// </summary>
     private async Task HandleFailedCheckAsync()
     {
+        switch (_machine.State)
+        {
+            case PairState.FallbackActive when IsRecoveryDue:
+                await StartRecoveryAsync();
+                return;
+
+            // If Warden has just started the main service, it may need some time to become healthy.
+            // Otherwise, a single failed check is enough, because the fallback is still running.
+            case PairState.Recovering when _recoveryStartedByWarden && !_mainChecks.HasSucceeded && _mainChecks.Failures < _policy.FailureThreshold:
+                return;
+        }
+
         if (_machine.CanFire(PairTrigger.HealthCheckFailed))
             await _machine.FireAsync(PairTrigger.HealthCheckFailed);
 
@@ -211,11 +254,87 @@ public class PairStateMachine
         _fallbackStopFailed = false;
         Exception? startError = await TryStartFallbackAsync();
 
-        string result = startError is null ? "has been started" : "could not be started";
-        await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. The fallback {result}.");
+        _recoverySchedule.RegisterFailure();
+        _recoveryFailureReported = false;
+
+        string fallbackResult = _fallbackTarget.IsObserveOnly ? "There is no fallback that Warden can start."
+            : startError is null ? "The fallback has been started."
+            : "The fallback could not be started.";
+        await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. {fallbackResult} {DescribeWayBack()}");
 
         if (startError is not null)
-            await ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({startError.Message}).");
+            await ReportFallbackStartFailureAsync(startError);
+    }
+
+    /// <summary>
+    /// Starts the main service again, while the fallback keeps running. The next checks show whether this works.
+    /// </summary>
+    private async Task StartRecoveryAsync()
+    {
+        // If the main service is still running but hangs, starting it would have no effect.
+        await TryAsync("stop main target", () => _mainTarget.StopAsync());
+        _mainStartError = await TryAsync("start main target", () => _mainTarget.StartAsync());
+
+        // Even after an error, the checks decide. The main service may only be starting slowly.
+        await _machine.FireAsync(PairTrigger.RecoveryStarted);
+    }
+
+    /// <summary>
+    /// Stops the main service, because it failed again during the recovery, and makes sure that the fallback is running.
+    /// </summary>
+    private async Task AbortRecoveryAsync()
+    {
+        string reason = _mainStartError is null
+            ? $"It is not healthy (status: {LastMainHealth})."
+            : $"It could not be started ({_mainStartError.Message}).";
+
+        await TryAsync("stop main target", () => _mainTarget.StopAsync());
+
+        // Normally, the fallback is still running, but someone may have stopped it to switch back by hand.
+        // If it is already known to have failed, the supervision starts it when the next attempt is due.
+        Exception? fallbackError = null;
+        if (!_fallbackFailureReported)
+        {
+            _fallbackChecks.Reset();
+            fallbackError = await TryStartFallbackAsync();
+        }
+
+        _recoverySchedule.RegisterFailure();
+        await ReportRecoveryFailureAsync(reason);
+
+        if (fallbackError is not null)
+            await ReportFallbackStartFailureAsync(fallbackError);
+    }
+
+    /// <summary>
+    /// Reports a failed recovery. Warden may need many attempts, so it only reports its first failed attempt in an outage.
+    /// Whoever starts the main service by hand is always informed.
+    /// </summary>
+    private async Task ReportRecoveryFailureAsync(string reason)
+    {
+        string message = $"The return to the main service for {Name} failed. {reason}";
+        await ReportOperationFailedAsync(message);
+
+        if (_recoveryStartedByWarden && _recoveryFailureReported)
+            return;
+
+        _recoveryFailureReported = true;
+        string note = _recoveryStartedByWarden ? " Further failed attempts are only logged." : "";
+        await NotifyAsync(OnRecoveryFailedAsync, $"{message} {DescribeWayBack()}{note}");
+    }
+
+    /// <summary>
+    /// Describes what happens next, so the admin knows whether there is something to do.
+    /// </summary>
+    private string DescribeWayBack()
+    {
+        if (_mainTarget.IsObserveOnly)
+            return "Warden cannot start the main service, but returns to it once it is available again.";
+
+        return _policy.AutomaticRecovery
+            ? "Warden keeps trying to start the main service again, with growing pauses."
+            : "Automatic recovery is turned off, so start the main service by hand. If both services cannot run at the same time, "
+                + "stop Warden first, then stop the fallback, start the main service and start Warden again.";
     }
 
     /// <summary>
@@ -223,6 +342,8 @@ public class PairStateMachine
     /// </summary>
     private async Task CompleteRecoveryAsync()
     {
+        _recoverySchedule.RegisterRecovery();
+
         Exception? stopError = await TryStopFallbackAsync();
         await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.");
 
@@ -341,6 +462,9 @@ public class PairStateMachine
         return TryAsync("start fallback target", () => _fallbackTarget.StartAsync());
     }
 
+    private Task ReportFallbackStartFailureAsync(Exception error)
+        => ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({error.Message}).");
+
     /// <summary>
     /// Reports a failure of the fallback, but only once until it is stable again or the next failover begins.
     /// </summary>
@@ -350,7 +474,10 @@ public class PairStateMachine
             return;
 
         _fallbackFailureReported = true;
-        await NotifyAsync(OnFallbackFailedAsync, $"{reason} The service may be unavailable. Warden keeps trying to start the fallback.");
+        string nextStep = _fallbackTarget.IsObserveOnly
+            ? "Warden can only check the fallback, not start it."
+            : "Warden keeps trying to start the fallback.";
+        await NotifyAsync(OnFallbackFailedAsync, $"{reason} The service may be unavailable. {nextStep}");
     }
 
     /// <summary>
