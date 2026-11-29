@@ -135,6 +135,20 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 ---
 
+## 📝 Logs
+
+Warden writes its log to the console and to the folder `logs` next to `Warden.exe`, also when it runs as a Windows service. A new file starts every day and after 20 MB. The last 31 files are kept.
+
+The section `Serilog` in `appsettings.json` contains all settings:
+
+- **Level:** `MinimumLevel`, for example `Debug` for `Default` or only for `Warden`. To keep the log readable, only warnings are logged for web requests and health checks.
+- **Other folder:** Change `path`, for example to `D:/Logs/warden-.log`. The date is added before `.log`. `%WARDEN_FOLDER%` stands for the folder of `Warden.exe`. Do not use relative paths, because they start in `C:\Windows\System32` for a Windows service.
+- The account that runs Warden needs write access to the folder. Otherwise, there are no log files.
+
+If Warden runs as a Windows service, warnings and errors are also in the Windows event log (Event Viewer → Windows Logs → Application, source `.NET Runtime`). This works even if the log files cannot be written.
+
+---
+
 ## 🐳 Local Development (MailHog)
 
 Warden ships with a `docker-compose.yml` that starts **MailHog** – a local SMTP test server that captures outgoing emails without sending them.

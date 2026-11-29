@@ -1,19 +1,15 @@
 using Docker.DotNet;
 using Microsoft.Extensions.Options;
 using Scalar.AspNetCore;
-using Serilog;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
+using Warden.Infrastructure.Logging;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Notifications;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
-builder.Services.AddSerilog(config =>
-{
-    config.ReadFrom.Configuration(builder.Configuration)
-          .WriteTo.Console();
-});
+builder.AddWardenLogging();
 
 // Uses the local Docker: a named pipe on Windows and a Unix socket on Linux.
 builder.Services.AddSingleton<IDockerClient>(_ => new DockerClientConfiguration().CreateClient());
