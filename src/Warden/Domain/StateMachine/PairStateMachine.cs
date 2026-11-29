@@ -72,23 +72,8 @@ public class PairStateMachine
         // 2. Healthy: The normal state. Main service is running, everything is fine.
         // A failed check only leads to Degraded, so a single hiccup never causes a failover.
         _machine.Configure(PairState.Healthy)
-            .OnEntryFromAsync(PairTrigger.RecoveryConfirmed, async () =>
-            {
-                // Only called after a recovery, not when a degraded pair becomes healthy again.
-                if (OnMainServiceRecoveredAsync != null)
-                {
-                    await OnMainServiceRecoveredAsync.Invoke(this, $"The main service for {Name} has recovered.");
-                }
-                
-                try 
-                {
-                    await _fallbackTarget.StopAsync();
-                }
-                catch (Exception ex)
-                {
-                    await ReportOperationFailedAsync($"Failed to stop fallback target for '{Name}' after recovery: {ex.Message}");
-                }
-            })
+            // Only after a recovery, not when a degraded pair becomes healthy again.
+            .OnEntryFromAsync(PairTrigger.RecoveryConfirmed, CompleteRecoveryAsync)
             .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
 
         // 3. Degraded: The last checks failed, but not enough of them in a row for a failover.
@@ -100,26 +85,7 @@ public class PairStateMachine
         // 4. FallbackActive: The main service has an issue.
         // On entry, the defective main service is stopped and the fallback is spun up.
         _machine.Configure(PairState.FallbackActive)
-            .OnEntryAsync(async () =>
-            {
-                if (OnMainServiceCrashedAsync != null)
-                {
-                    await OnMainServiceCrashedAsync.Invoke(this, $"The main service for {Name} failed. Activating fallback.");
-                }
-                try
-                {
-                    await _mainTarget.StopAsync();
-                }
-                catch (Exception ex)
-                {
-                    await ReportOperationFailedAsync($"Failed to stop main target for '{Name}': {ex.Message}");
-                }
-
-                _fallbackChecks.Reset();
-                _fallbackStarts.Reset();
-                _fallbackFailureReported = false;
-                await StartFallbackAsync();
-            })
+            .OnEntryAsync(FailOverAsync)
             // As soon as the main service reports OK again, initiate recovery.
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
 
@@ -225,6 +191,34 @@ public class PairStateMachine
     }
 
     /// <summary>
+    /// Stops the main service and starts the fallback. Notifications come last, so they cannot delay the switch.
+    /// </summary>
+    private async Task FailOverAsync()
+    {
+        await TryAsync("stop main target", () => _mainTarget.StopAsync());
+
+        _fallbackChecks.Reset();
+        _fallbackStarts.Reset();
+        _fallbackFailureReported = false;
+        Exception? startError = await TryStartFallbackAsync();
+
+        string result = startError is null ? "has been started" : "could not be started";
+        await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. The fallback {result}.");
+
+        if (startError is not null)
+            await ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({startError.Message}).");
+    }
+
+    /// <summary>
+    /// Stops the fallback, because the main service is stable again.
+    /// </summary>
+    private async Task CompleteRecoveryAsync()
+    {
+        await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
+        await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.");
+    }
+
+    /// <summary>
     /// Watches the fallback while it replaces the main service. If it fails, this is reported once
     /// and Warden keeps trying to start it, with growing pauses between the attempts.
     /// </summary>
@@ -257,8 +251,7 @@ public class PairStateMachine
             return;
 
         _fallbackFailureReported = false;
-        if (OnFallbackRecoveredAsync != null)
-            await OnFallbackRecoveredAsync.Invoke(this, $"The fallback for {Name} is running again.");
+        await NotifyAsync(OnFallbackRecoveredAsync, $"The fallback for {Name} is running again.");
     }
 
     private async Task HandleFailedFallbackAsync(HealthStatus status)
@@ -266,25 +259,16 @@ public class PairStateMachine
         await ReportFallbackFailureAsync($"The fallback for {Name} is down (status: {status}).");
 
         if (_fallbackStarts.IsDue)
-            await StartFallbackAsync();
+            await TryStartFallbackAsync();
     }
 
     /// <summary>
-    /// Tries to start the fallback. A failed start is reported instead of thrown, so it can be tried again later.
+    /// Tries to start the fallback and counts the attempt for the pauses between attempts.
     /// </summary>
-    private async Task StartFallbackAsync()
+    private Task<Exception?> TryStartFallbackAsync()
     {
         _fallbackStarts.RegisterAttempt();
-
-        try
-        {
-            await _fallbackTarget.StartAsync();
-        }
-        catch (Exception ex)
-        {
-            await ReportOperationFailedAsync($"Failed to start fallback target for '{Name}': {ex.Message}");
-            await ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({ex.Message}).");
-        }
+        return TryAsync("start fallback target", () => _fallbackTarget.StartAsync());
     }
 
     /// <summary>
@@ -296,13 +280,45 @@ public class PairStateMachine
             return;
 
         _fallbackFailureReported = true;
-        if (OnFallbackFailedAsync != null)
-            await OnFallbackFailedAsync.Invoke(this, $"{reason} The service may be unavailable. Warden keeps trying to start the fallback.");
+        await NotifyAsync(OnFallbackFailedAsync, $"{reason} The service may be unavailable. Warden keeps trying to start the fallback.");
     }
 
-    private async Task ReportOperationFailedAsync(string message)
+    /// <summary>
+    /// Runs an operation on a target. An error is reported and returned instead of thrown, so the next steps still run.
+    /// </summary>
+    private async Task<Exception?> TryAsync(string operation, Func<Task> action)
     {
-        if (OnOperationFailedAsync != null)
-            await OnOperationFailedAsync.Invoke(this, message);
+        try
+        {
+            await action();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            await ReportOperationFailedAsync($"Failed to {operation} for '{Name}': {ex.Message}");
+            return ex;
+        }
+    }
+
+    private Task ReportOperationFailedAsync(string message) => NotifyAsync(OnOperationFailedAsync, message, reportErrors: false);
+
+    /// <summary>
+    /// Calls the handlers one after another. A handler that fails affects neither the others nor the caller.
+    /// Its error is reported, except for handlers that report errors themselves.
+    /// </summary>
+    private async Task NotifyAsync(Func<PairStateMachine, string, Task>? handlers, string message, bool reportErrors = true)
+    {
+        foreach (Func<PairStateMachine, string, Task> handler in Delegate.EnumerateInvocationList(handlers))
+        {
+            try
+            {
+                await handler(this, message);
+            }
+            catch (Exception ex)
+            {
+                if (reportErrors)
+                    await ReportOperationFailedAsync($"A notification for '{Name}' failed: {ex.Message}");
+            }
+        }
     }
 }

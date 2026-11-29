@@ -313,6 +313,97 @@ public class PairStateMachineTests
         _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // [C]ROSS-CHECK: Switching comes first, notifications must not delay it
+    [Fact]
+    public async Task Failover_NotifiesAfterSwitching()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        var steps = new List<string>();
+        _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("stop main")).Returns(Task.CompletedTask);
+        _fallbackTargetMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("start fallback")).Returns(Task.CompletedTask);
+        _sut.OnMainServiceCrashedAsync += (_, _) => { steps.Add("notify"); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(["stop main", "start fallback", "notify"], steps);
+    }
+
+    // [C]ROSS-CHECK: After a recovery, the fallback is stopped before the notification
+    [Fact]
+    public async Task Recovery_NotifiesAfterSwitching()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        var steps = new List<string>();
+        _fallbackTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("stop fallback")).Returns(Task.CompletedTask);
+        _sut.OnMainServiceRecoveredAsync += (_, _) => { steps.Add("notify"); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed, HealthStatus.Running, HealthStatus.Running);
+
+        // Assert
+        Assert.Equal(["stop fallback", "notify"], steps);
+    }
+
+    // [E]RROR: A failing handler affects neither the failover nor the other handlers, and it is reported
+    [Fact]
+    public async Task FailingHandler_AffectsNeitherFailoverNorOtherHandlers()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        var otherHandlerCalled = false;
+        var failedOperations = new List<string>();
+        _sut.OnMainServiceCrashedAsync += (_, _) => throw new InvalidOperationException("handler bug");
+        _sut.OnMainServiceCrashedAsync += (_, _) => { otherHandlerCalled = true; return Task.CompletedTask; };
+        _sut.OnOperationFailedAsync += (_, message) => { failedOperations.Add(message); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
+        Assert.True(otherHandlerCalled);
+        Assert.Contains("handler bug", Assert.Single(failedOperations));
+        _mainTargetMock.Verify(m => m.StopAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [E]RROR: Even if the handler that reports failed operations fails itself, the failover continues
+    [Fact]
+    public async Task FailingOperationFailedHandler_DoesNotStopFailover()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("stop failed"));
+        _sut.OnOperationFailedAsync += (_, _) => throw new InvalidOperationException("handler bug");
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed);
+
+        // Assert
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [R]IGHT: All handlers are awaited, not only the last one
+    [Fact]
+    public async Task AllHandlers_AreAwaitedInOrder()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        var finished = new List<string>();
+        _sut.OnMainServiceCrashedAsync += async (_, _) => { await Task.Delay(50); finished.Add("slow handler"); };
+        _sut.OnMainServiceCrashedAsync += (_, _) => { finished.Add("fast handler"); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(["slow handler", "fast handler"], finished);
+    }
+
     // [E]RROR: If Warden is stopped during the checks, their results must never cause a failover
     [Fact]
     public async Task TickAsync_WhenCancelledDuringChecks_ThrowsAndDoesNotFailOver()
