@@ -18,6 +18,7 @@ public class PairStateMachine
     private readonly RetryBackoff _fallbackStarts;
     private readonly RetryBackoff _fallbackStops;
     private bool _fallbackFailureReported;
+    private bool _fallbackMayBeRestarted;
     private bool _fallbackStopFailed;
 
     public string Name { get; }
@@ -198,10 +199,15 @@ public class PairStateMachine
     {
         await TryAsync("stop main target", () => _mainTarget.StopAsync());
 
+        // An unhealthy fallback that is already running needs a fresh start, for example if it did not get its port before.
+        if (LastFallbackHealth == HealthStatus.Crashed)
+            await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
+
         _fallbackChecks.Reset();
         _fallbackStarts.Reset();
         _fallbackStops.Reset();
         _fallbackFailureReported = false;
+        _fallbackMayBeRestarted = false;
         _fallbackStopFailed = false;
         Exception? startError = await TryStartFallbackAsync();
 
@@ -298,6 +304,7 @@ public class PairStateMachine
     private async Task HandleStableFallbackAsync()
     {
         _fallbackStarts.Reset();
+        _fallbackMayBeRestarted = true;
 
         if (!_fallbackFailureReported)
             return;
@@ -310,8 +317,19 @@ public class PairStateMachine
     {
         await ReportFallbackFailureAsync($"The fallback for {Name} is down (status: {status}).");
 
-        if (_fallbackStarts.IsDue)
-            await TryStartFallbackAsync();
+        if (!_fallbackStarts.IsDue)
+            return;
+
+        // If the fallback is running but hangs, starting it would have no effect, so it is stopped first. This happens
+        // only once, and only if it was stable before. Otherwise, it may still be starting, or the cause is elsewhere.
+        bool hangs = status is not (HealthStatus.Stopped or HealthStatus.Paused);
+        if (hangs && _fallbackMayBeRestarted)
+        {
+            _fallbackMayBeRestarted = false;
+            await TryAsync("stop fallback target", () => _fallbackTarget.StopAsync());
+        }
+
+        await TryStartFallbackAsync();
     }
 
     /// <summary>

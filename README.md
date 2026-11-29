@@ -188,7 +188,8 @@ Example response:
 
 - The fallback could not be started, or several checks in a row failed (`FailureThreshold`). The service may be unavailable.
 - Warden keeps trying to start the fallback: with the next check, then with pauses that grow from 5 seconds to 1 minute
-- If the fallback is running but its health check fails, starting it has no effect. Check it manually, Warden does not restart it.
+- If the fallback was stable and then hangs (it is running, but its health check fails), Warden restarts it once. If that does not help, the cause is probably elsewhere, for example a database. Check it manually.
+- A fallback that has never been stable is not restarted, because it may only need more time to start
 - Once the fallback is stable again (`RecoveryThreshold`), Warden sends "FALLBACK RECOVERED"
 
 ### Email "FALLBACK STOPPED" or "FALLBACK NOT STOPPED"

@@ -80,12 +80,12 @@ public class PairStateMachineFallbackTests : PairSimulation
         Assert.Single(_failures);
     }
 
-    // [E]RROR: A fallback that fails later is reported once and started again
+    // [E]RROR: A fallback that fails later is reported once and started again. If it is running but unhealthy, it has to be stopped first.
     [Theory]
-    [InlineData(HealthStatus.Stopped)]
-    [InlineData(HealthStatus.Paused)]
-    [InlineData(HealthStatus.Crashed)]
-    public async Task FailingFallback_IsReportedAndStartedAgain_AtFailureThreshold(HealthStatus failedStatus)
+    [InlineData(HealthStatus.Stopped, 0)]
+    [InlineData(HealthStatus.Paused, 0)]
+    [InlineData(HealthStatus.Crashed, 1)]
+    public async Task FailingFallback_IsReportedAndStartedAgain_AtFailureThreshold(HealthStatus failedStatus, int expectedStops)
     {
         // Arrange
         var machine = await CreateHealthyPairAsync(failureThreshold: 3);
@@ -101,8 +101,110 @@ public class PairStateMachineFallbackTests : PairSimulation
         // Assert
         Assert.Equal((0, 1), (failuresBelowThreshold, startsBelowThreshold));
         Assert.Contains($"is down (status: {failedStatus})", Assert.Single(_failures));
-        Assert.Equal(2, _fallback.Starts);
+        Assert.Equal((expectedStops, 2), (_fallback.Stops, _fallback.Starts));
         Assert.Equal(HealthStatus.Running, _fallback.Status);
+    }
+
+    // [B]OUNDARY: If the restart does not help, the cause is probably elsewhere. More restarts could even do harm.
+    [Fact]
+    public async Task HangingFallback_IsOnlyRestartedOnce_UntilItIsStableAgain()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 2);
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 5);
+
+        // Act: The restart does not help
+        _fallback.StatusAfterStart = HealthStatus.Crashed;
+        _fallback.Status = HealthStatus.Crashed;
+        await TickAsync(machine, times: 40);
+        var stopsInFirstFailure = _fallback.Stops;
+
+        // Act: The fallback is stable again and then hangs once more
+        _fallback.Status = HealthStatus.Running;
+        await TickAsync(machine, times: 5);
+        _fallback.Status = HealthStatus.Crashed;
+        await TickAsync(machine, times: 40);
+
+        // Assert
+        Assert.Equal(1, stopsInFirstFailure);
+        Assert.Equal(2, _fallback.Stops);
+        Assert.Equal(2, _failures.Count);
+    }
+
+    // [B]OUNDARY: A fallback that gets stuck, for example while stopping, is restarted as well
+    [Fact]
+    public async Task StuckFallback_IsRestarted_AfterPendingTimeout()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 2);
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 5);
+
+        // Act
+        _fallback.Status = HealthStatus.StopPending;
+        await TickAsync(machine, times: 15); // Timeout after 60 seconds, then three failed checks
+
+        // Assert
+        Assert.Equal((1, 2), (_fallback.Stops, _fallback.Starts));
+        Assert.Equal(HealthStatus.Running, _fallback.Status);
+    }
+
+    // [E]RROR: If stopping the hanging fallback fails, it is still started
+    [Fact]
+    public async Task HangingFallback_IsStarted_EvenIfItCannotBeStopped()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(failureThreshold: 1, recoveryThreshold: 1);
+        await FailOverAsync(machine);
+        await TickAsync(machine);
+        _fallback.StopError = new Exception("access denied");
+        _fallback.Status = HealthStatus.Crashed;
+
+        // Act
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Contains("Failed to stop fallback target for 'TestPair': access denied", Assert.Single(_failedOperations));
+        Assert.Equal((1, 2), (_fallback.Stops, _fallback.Starts));
+    }
+
+    // [B]OUNDARY: A fallback that may only need more time to start must not be interrupted
+    [Fact]
+    public async Task VerySlowStartingFallback_IsReportedButNotStopped()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 2);
+        _fallback.StatusAfterStart = HealthStatus.Crashed; // The process runs, but its health check still fails
+
+        // Act
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 40);
+
+        // Assert
+        Assert.Single(_failures);
+        Assert.Equal(0, _fallback.Stops);
+    }
+
+    // [E]RROR: An unhealthy fallback that is already running needs a fresh start, for example if it did not get its port before.
+    // All others are only started: a running one may already do the work, and a paused one is continued.
+    [Theory]
+    [InlineData(HealthStatus.Crashed, 1)]
+    [InlineData(HealthStatus.Running, 0)]
+    [InlineData(HealthStatus.Paused, 0)]
+    [InlineData(HealthStatus.Stopped, 0)]
+    public async Task UnhealthyFallback_IsRestartedAtFailover(HealthStatus fallbackStatus, int expectedStops)
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync();
+        _fallback.Status = fallbackStatus;
+
+        // Act
+        await FailOverAsync(machine);
+
+        // Assert
+        Assert.Equal((expectedStops, 1), (_fallback.Stops, _fallback.Starts));
+        Assert.Equal(HealthStatus.Running, _fallback.Status); // It was stopped before it was started
     }
 
     // [B]OUNDARY: A fallback that needs some time to become ready is not a failure
@@ -229,6 +331,28 @@ public class PairStateMachineFallbackTests : PairSimulation
         // Assert
         Assert.Empty(_failures);
         Assert.Equal(2, _fallback.Starts); // One start per failover
+    }
+
+    // [C]ROSS-CHECK: Being stable in an earlier outage does not allow a restart while the fallback is still starting
+    [Fact]
+    public async Task NextFailover_DoesNotRestartSlowStartingFallback()
+    {
+        // Arrange: First outage with a stable fallback
+        var machine = await CreateHealthyPairAsync(failureThreshold: 1, recoveryThreshold: 1);
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 5);
+        _main.Status = HealthStatus.Running;
+        await TickAsync(machine, times: 2); // Recovering, then Healthy
+        Assert.Equal(PairState.Healthy, machine.CurrentState);
+        var stopsInFirstOutage = _fallback.Stops;
+
+        // Act: Second outage, in which the fallback starts slowly
+        _fallback.StatusAfterStart = HealthStatus.Crashed;
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 10);
+
+        // Assert
+        Assert.Equal(stopsInFirstOutage, _fallback.Stops);
     }
 
     // [C]ROSS-CHECK: A later failover starts with a clean slate and reports a new failure again
