@@ -139,6 +139,49 @@ public class DockerServiceMonitorTests
         Assert.Equal(HealthStatus.Crashed, result);
     }
 
+    // [B]OUNDARY: If Docker hangs, the check fails after exactly 10 seconds. Docker.DotNet would wait 100 seconds
+    // for each check, so the failover would come much too late.
+    [Fact]
+    public async Task CheckHealthAsync_ReturnsCrashed_WhenDockerDoesNotAnswer()
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken ct) => Hang<ContainerInspectResponse>(ct));
+
+        // Act
+        var task = _sut.CheckHealthAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(10) - TimeSpan.FromTicks(1));
+        var completedTooEarly = task.IsCompleted;
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        // Assert
+        Assert.False(completedTooEarly);
+        Assert.True(task.IsCompleted);
+        Assert.Equal(HealthStatus.Crashed, await task);
+    }
+
+    // [E]RROR: When Warden is stopping, it does not wait for Docker. This is not a failed check.
+    [Fact]
+    public async Task CheckHealthAsync_RethrowsCancellation_WhenWardenIsStoppingWhileDockerHangs()
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken ct) => Hang<ContainerInspectResponse>(ct));
+        using var cts = new CancellationTokenSource();
+
+        // Act
+        var task = _sut.CheckHealthAsync(cts.Token);
+        cts.Cancel();
+
+        // Assert
+        Assert.True(task.IsCompleted);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+    }
+
     // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
     [Fact]
     public async Task CheckHealthAsync_RethrowsCancellation_WhenWardenIsStopping()

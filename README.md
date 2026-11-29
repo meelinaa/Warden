@@ -102,7 +102,7 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 
 With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
 
-Errors during a check also count as failed checks, for example if a container is missing or Docker cannot be reached. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
+Errors during a check also count as failed checks, for example if a container is missing, or if Docker cannot be reached or does not answer within 10 seconds. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
 
 If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its result: `unhealthy` is a failed check. If a `HealthCheckUrl` is configured as well, both checks must succeed. A container that Docker keeps restarting (`restarting`) also counts as failed.
 
