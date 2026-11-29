@@ -3,6 +3,9 @@
 ###############################################################################
 * text=auto
 
+# Bash cannot run scripts with Windows line endings, not even on Windows.
+*.sh text eol=lf
+
 ###############################################################################
 # Set default behavior for command prompt diff.
 #

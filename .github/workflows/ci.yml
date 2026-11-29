@@ -13,9 +13,16 @@ env:
 
 jobs:
   build-and-test:
-    name: Build & Test
-    runs-on: ubuntu-latest
-    
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # Always show the results of both systems
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -55,10 +62,14 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: code-coverage-report
+          name: code-coverage-report-${{ matrix.os }}
           path: CoverageReport
           if-no-files-found: ignore
           retention-days: 7
+
+      # Publishes Warden, starts it and checks that it really monitors something.
+      - name: Test Published App
+        run: bash tests/smoke-test.sh
 
   lint:
     name: Lint & Format Check
