@@ -1,4 +1,5 @@
 using MailKit.Net.Smtp;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MimeKit;
 using Moq;
@@ -33,7 +34,7 @@ public class SmtpEmailNotifierTests
     public async Task SendAlertAsync_SendsEmailSuccessfully()
     {
         // Arrange
-        var sut = new SmtpEmailNotifier(_options, () => _clientMock.Object);
+        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => _clientMock.Object);
 
         MimeMessage? sentMessage = null;
         _clientMock.Setup(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<MailKit.ITransferProgress>()))
@@ -59,7 +60,7 @@ public class SmtpEmailNotifierTests
     public async Task SendAlertAsync_RetriesOnFailure_AndSucceeds()
     {
         // Arrange
-        var sut = new SmtpEmailNotifier(_options, () => _clientMock.Object);
+        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => _clientMock.Object);
         int callCount = 0;
 
         _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<MailKit.Security.SecureSocketOptions>(), It.IsAny<CancellationToken>()))
@@ -91,7 +92,7 @@ public class SmtpEmailNotifierTests
         // However, 14s is too long. We skip the 4-times retry test and rely on the 1-retry test above for Polly behavior,
         // while assuming Polly's total failure handles properly because of the catch block in SendAlertAsync.
 
-        var sut = new SmtpEmailNotifier(_options, () => throw new Exception("Factory crashed"));
+        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => throw new Exception("Factory crashed"));
 
         // Act
         // Exception in factory will bypass Polly if outside of it, wait, factory is called INSIDE ExecuteAsync!

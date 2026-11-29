@@ -1,7 +1,6 @@
 using MailKit.Net.Smtp;
 using Microsoft.Extensions.Options;
 using MimeKit;
-using Serilog;
 using Polly;
 using Polly.Retry;
 using Warden.Application.Configuration;
@@ -17,6 +16,7 @@ namespace Warden.Infrastructure.Notifications;
 public class SmtpEmailNotifier : IEmailNotifier
 {
     private readonly IOptions<MonitorSettings> _options;
+    private readonly ILogger<SmtpEmailNotifier> _logger;
     private readonly AsyncRetryPolicy _retryPolicy;
     private readonly Func<MailKit.Net.Smtp.ISmtpClient> _clientFactory;
 
@@ -24,9 +24,10 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// Initializes a new instance of the SmtpEmailNotifier class.
     /// Configures the Polly retry policy for resilient email sending.
     /// </summary>
-    public SmtpEmailNotifier(IOptions<MonitorSettings> options, Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null)
+    public SmtpEmailNotifier(IOptions<MonitorSettings> options, ILogger<SmtpEmailNotifier> logger, Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null)
     {
         _options = options;
+        _logger = logger;
         _clientFactory = clientFactory ?? (() => new SmtpClient());
         
         // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
@@ -37,7 +38,7 @@ public class SmtpEmailNotifier : IEmailNotifier
                 sleepDurationProvider: attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt)),
                 onRetry: (exception, timeSpan, retryCount, context) =>
                 {
-                    Log.Warning(exception, "Email send failed. Retrying ({RetryCount}/3) in {Delay}s...", retryCount, timeSpan.TotalSeconds);
+                    _logger.LogWarning(exception, "Email send failed. Retrying ({RetryCount}/3) in {Delay}s...", retryCount, timeSpan.TotalSeconds);
                 });
     }
 
@@ -69,12 +70,12 @@ public class SmtpEmailNotifier : IEmailNotifier
                 await client.SendAsync(email);
                 await client.DisconnectAsync(true);
                 
-                Log.Information("Email alert sent successfully for pair {PairName}", pairName);
+                _logger.LogInformation("Email alert sent successfully for pair {PairName}", pairName);
             });
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Failed to send email alert for pair {PairName} after 3 retries", pairName);
+            _logger.LogError(ex, "Failed to send email alert for pair {PairName} after 3 retries", pairName);
         }
     }
 }
