@@ -12,7 +12,7 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 - **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
 - **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP)
 - **REST API:** Real-time pair status via `GET /api/v1/pairs` and `GET /api/v1/pairs/{name}`
-- **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1`
+- **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1` (only in development)
 
 ---
 
@@ -190,7 +190,7 @@ If Warden is stopped while it is switching between the main service and the fall
 
 ## 🌐 REST API
 
-Once running, the API is available at `http://localhost:<port>`:
+By default, the API is available at `http://localhost:5000`. Another address can be set in `appsettings.json`, for example `"Urls": "http://localhost:5080"`. Read [Security Considerations](#-security-considerations) before you make it available in the network.
 
 | Method | Route | Description |
 |--------|-------|-------------|
@@ -198,8 +198,10 @@ Once running, the API is available at `http://localhost:<port>`:
 | `GET` | `/api/v1/pairs/{name}` | Single pair by name – `404` if not found |
 | `GET` | `/health/live` | `200` as long as Warden answers |
 | `GET` | `/health/ready`, `/health` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
-| `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI) |
-| `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema |
+| `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI), only in development |
+| `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema, only in development |
+
+Development means that the environment variable `DOTNET_ENVIRONMENT` is `Development`. `dotnet run` sets it automatically.
 
 Example response:
 
@@ -236,7 +238,8 @@ Example response:
 
 ## 🔒 Security Considerations
 
-- **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It is intended exclusively for internal monitoring dashboards within a secured network.
+- **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It has no login and no encryption. By default, it can only be reached from the same computer (`localhost`).
+- **Access from the network:** The API shows the names and states of all pairs. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. Keep Warden itself on `localhost`, so nobody can bypass the proxy.
 - **Docker Socket:** Warden accesses the local Docker, through the `docker_engine` pipe on Windows and `/var/run/docker.sock` on Linux. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
 
 ---

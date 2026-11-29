@@ -62,8 +62,13 @@ builder.Services.AddOpenApi("v1", options =>
 });
 
 WebApplication app = builder.Build();
-app.MapOpenApi();
-app.MapScalarApiReference();
+
+// The documentation of the API is only needed for development. It should not be public.
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.MapScalarApiReference();
+}
 
 // Live: The process answers. Ready: It also monitors all pairs.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });

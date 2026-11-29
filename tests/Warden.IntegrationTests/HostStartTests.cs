@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Docker.DotNet;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -28,6 +29,26 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    // [I]NVERSE: In production, the API is available, but its documentation is only needed for development
+    [Theory]
+    [InlineData("/openapi/v1.json", HttpStatusCode.NotFound)]
+    [InlineData("/scalar", HttpStatusCode.NotFound)]
+    [InlineData("/scalar/v1", HttpStatusCode.NotFound)]
+    [InlineData("/api/v1/pairs", HttpStatusCode.OK)]
+    [InlineData("/health", HttpStatusCode.OK)]
+    public async Task Get_HidesDocumentation_InProduction(string path, HttpStatusCode expected)
+    {
+        // Arrange
+        using var productionFactory = factory.WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
+        using var client = productionFactory.CreateClient();
+
+        // Act
+        var response = await client.GetAsync(path);
+
+        // Assert
+        Assert.Equal(expected, response.StatusCode);
     }
 
     // [E]RROR: When Warden is stopped, a running failover must be completed. Windows services can need up to 3 minutes for it.
