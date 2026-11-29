@@ -82,6 +82,22 @@ public class LoggingTests
         Assert.True(logger.IsEnabled(LogLevel.Warning));
     }
 
+    // [B]OUNDARY: While Warden is unhealthy, every request to /health would cause an error in the log.
+    // The answer already contains the problem, and its cause is logged elsewhere.
+    [Fact]
+    public void FailedHealthRequests_AreNotLogged()
+    {
+        // Arrange
+        using var factory = CreateFactory();
+
+        // Act
+        var logger = factory.Services.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("Microsoft.Extensions.Diagnostics.HealthChecks.DefaultHealthCheckService");
+
+        // Assert
+        Assert.False(logger.IsEnabled(LogLevel.Error));
+    }
+
     // [R]IGHT: The level can be changed in the configuration
     [Fact]
     public void Level_IsReadFromConfiguration()

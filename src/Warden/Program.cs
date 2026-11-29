@@ -1,6 +1,8 @@
 using Docker.DotNet;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Scalar.AspNetCore;
+using Warden.Api.HealthChecks;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
@@ -21,6 +23,7 @@ builder.Services.AddOptions<MonitorSettings>()
     .Bind(builder.Configuration.GetSection("MonitorSettings"), options => options.ErrorOnUnknownConfiguration = true)
     .ValidateOnStart();
 
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
 builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
@@ -44,8 +47,7 @@ builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = Tim
 
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddControllers();
-// Register health checks service required for MapHealthChecks
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<MonitoringHealthCheck>("monitoring");
 
 // Register OpenAPI – the native .NET 10 solution for typed schema generation from controller attributes and DTOs.
 builder.Services.AddOpenApi("v1", options =>
@@ -62,6 +64,10 @@ builder.Services.AddOpenApi("v1", options =>
 WebApplication app = builder.Build();
 app.MapOpenApi();
 app.MapScalarApiReference();
-app.MapHealthChecks("/health");
+
+// Live: The process answers. Ready: It also monitors all pairs.
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
+app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
 app.MapControllers();
 app.Run();

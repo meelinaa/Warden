@@ -16,6 +16,8 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
     // [R]IGHT: The host starts (all services can be resolved) and every public endpoint answers
     [Theory]
     [InlineData("/health")]
+    [InlineData("/health/live")]
+    [InlineData("/health/ready")]
     [InlineData("/api/v1/pairs")]
     [InlineData("/openapi/v1.json")]
     [InlineData("/scalar/v1")]

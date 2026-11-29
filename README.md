@@ -196,7 +196,8 @@ Once running, the API is available at `http://localhost:<port>`:
 |--------|-------|-------------|
 | `GET` | `/api/v1/pairs` | All monitored pairs with current state |
 | `GET` | `/api/v1/pairs/{name}` | Single pair by name – `404` if not found |
-| `GET` | `/health` | ASP.NET Core health check endpoint |
+| `GET` | `/health/live` | `200` as long as Warden answers |
+| `GET` | `/health/ready`, `/health` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
 | `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI) |
 | `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema |
 
@@ -218,6 +219,19 @@ Example response:
 - All times are in UTC. `lastCheckedAt` shows whether the values are up to date. During a failover or a recovery, it can be a few minutes old.
 - Before the first check, both health values and `lastCheckedAt` are `null`. Without a fallback (`None`), `lastFallbackHealth` is always `null`.
 
+`/health` and `/health/ready` only show whether Warden itself works. A service that is down is not an error of Warden, so it does not change the result:
+
+```json
+{
+  "status": "Unhealthy",
+  "problem": "Pair 'OrderService' is not monitored, see the log."
+}
+```
+
+- `Unhealthy` (`503`): A pair is not monitored, or its last check is too old (two intervals plus 5 minutes, because Warden does not check while it starts and stops services). Use this for an alert in your monitoring system.
+- `Degraded` (`200`): No pairs are configured.
+- Failed requests to `/health` are not logged, because they would be repeated all the time. The log contains the reason why a pair is not monitored.
+
 ---
 
 ## 🔒 Security Considerations
@@ -238,6 +252,7 @@ Example response:
 
 - Check `appsettings.json` – if `MonitorPairs` is empty, Warden logs a warning and monitors nothing
 - Verify the configured `ServiceName` / container name exists on the host
+- Open `/health`. It names all pairs that are not monitored.
 - Check logs for `"Starting monitoring loop for pair: {PairName}"` – if missing, the pair was not initialized
 
 ### Container stays in "stopping" state
