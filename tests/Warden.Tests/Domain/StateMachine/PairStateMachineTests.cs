@@ -49,6 +49,19 @@ public class PairStateMachineTests
         Assert.Equal(PairState.Healthy, _sut.CurrentState);
     }
 
+    // [E]RROR: A transition that is not allowed would be a bug in Warden. It must not be ignored, and the state must not change.
+    [Theory]
+    [InlineData(PairTrigger.HealthCheckOk)]
+    [InlineData(PairTrigger.RecoveryConfirmed)]
+    public async Task FireAsync_Throws_WhenTransitionIsNotAllowed(PairTrigger trigger)
+    {
+        // Act
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FireAsync(trigger));
+
+        // Assert
+        Assert.Equal(PairState.Startup, _sut.CurrentState);
+    }
+
     // [C]ROSS-CHECK: State is updated correctly
     [Fact]
     public async Task TickAsync_UpdatesLastHealthProperties()

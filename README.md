@@ -19,8 +19,8 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 ## 🛠️ Technical Highlights
 
 - **.NET 10 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
-- **Stateless State Machine** – declarative transition configuration with async entry/exit actions
-- **MailKit for SMTP** – replaces the obsolete `System.Net.Mail.SmtpClient`
+- **Stateless State Machine** – declarative transition configuration with async entry actions
+- **MailKit for SMTP** – recommended by Microsoft instead of `System.Net.Mail.SmtpClient`
 - **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
@@ -242,6 +242,8 @@ docker compose up -d
 
 The default `appsettings.json` already points to `localhost:1025`, so no changes are needed for local testing.
 
+Earlier versions of Warden used MailHog on the same ports. If it is still running, remove it with `docker compose up -d --remove-orphans`.
+
 ---
 
 ## 📦 Deployment (Windows Service)
@@ -385,14 +387,14 @@ Example response:
 ## 📐 Architectural Decisions
 
 **Stateless over a custom state machine**
-- Invalid transitions (e.g. `HealthCheckOk` in `Startup` state) throw immediately – no silent failures
-- `OnEntryAsync` / `OnExitAsync` are built-in; a custom implementation would require ~150 lines of guard logic
-- `CanFire()` enables defensive checks before every trigger without maintaining manual state tables
+- Invalid transitions (e.g. `HealthCheckOk` in the `Startup` state) throw an exception, so a bug in Warden cannot change the state unnoticed
+- `OnEntryAsync` and `OnEntryFromAsync` are built in. For example, the failover starts exactly when the pair enters `FallbackActive`. A custom implementation would need its own checks for this.
+- `CanFire()` shows whether a trigger is allowed in the current state, without manual state tables. For example, a successful check means nothing in `Healthy`, so Warden does not fire `HealthCheckOk` there.
 
 **MailKit over `System.Net.Mail.SmtpClient`**
-- `SmtpClient` has been officially marked `[Obsolete]` since .NET 5 (Microsoft recommends MailKit)
-- `SmtpClient` has no true async support (internally uses `Task.Factory.FromAsync`)
-- It supports modern encryption (`StartTls`, `SslOnConnect`). With `Auto`, a local Mailpit still works without any TLS configuration.
+- Microsoft [does not recommend](https://learn.microsoft.com/en-us/dotnet/api/system.net.mail.smtpclient#remarks) `SmtpClient` for new development, because it does not support many modern protocols. It suggests MailKit or other libraries instead.
+- `SmtpClient` cannot encrypt the connection from the start (`SslOnConnect`, usually port 465). MailKit supports this and `StartTls`.
+- With `Auto`, a local Mailpit still works without any TLS configuration.
 
 **Domain events over direct dependency**
 - `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises `OnMainServiceCrashedAsync`
@@ -414,7 +416,7 @@ Example response:
 
 ## 🔄 Continuous Integration (CI)
 
-This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability for all Pull Requests and merges into `main`/`develop`:
+This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability. It runs for every push and pull request to `master`:
 
 - **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests. Then it publishes Warden, starts it and checks that it really monitors something (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
 - **Linting**: Checks formatting via `dotnet format --verify-no-changes` to enforce clean code standards.
