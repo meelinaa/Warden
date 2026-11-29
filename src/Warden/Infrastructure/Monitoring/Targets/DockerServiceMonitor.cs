@@ -60,7 +60,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error starting container {ContainerName}", _containerName);
-            throw new Exception($"Error starting container {_containerName}", ex);
+            throw new Exception($"Error starting container {_containerName}: {ex.Message}", ex);
         }
     }
 
@@ -76,7 +76,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error stopping container {ContainerName}", _containerName);
-            throw new Exception($"Error stopping container {_containerName}", ex);
+            throw new Exception($"Error stopping container {_containerName}: {ex.Message}", ex);
         }
     }
 }

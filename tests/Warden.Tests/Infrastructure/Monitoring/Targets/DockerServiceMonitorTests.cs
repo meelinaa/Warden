@@ -144,6 +144,42 @@ public class DockerServiceMonitorTests
         _containerOpsMock.Verify(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // [E]RROR: The message contains the cause, because it is also used in the alert mail
+    [Fact]
+    public async Task StartAsync_ThrowsWithCause_WhenDockerFails()
+    {
+        // Arrange
+        _containerOpsMock
+            .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"));
+
+        // Act
+        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StartAsync(CancellationToken.None));
+
+        // Assert
+        Assert.Contains("test-container", ex.Message);
+        Assert.Contains("No such container", ex.Message);
+        Assert.IsType<DockerContainerNotFoundException>(ex.InnerException);
+    }
+
+    // [E]RROR: The message contains the cause
+    [Fact]
+    public async Task StopAsync_ThrowsWithCause_WhenDockerFails()
+    {
+        // Arrange
+        _containerOpsMock
+            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DockerApiException(HttpStatusCode.InternalServerError, "permission denied"));
+
+        // Act
+        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StopAsync(CancellationToken.None));
+
+        // Assert
+        Assert.Contains("test-container", ex.Message);
+        Assert.Contains("permission denied", ex.Message);
+        Assert.IsType<DockerApiException>(ex.InnerException);
+    }
+
     // [R]IGHT: StopAsync calls StopContainerAsync
     [Fact]
     public async Task StopAsync_CallsStopContainerAsync()
