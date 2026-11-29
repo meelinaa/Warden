@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using System.ServiceProcess;
 using Warden.Domain.Monitoring;
@@ -14,6 +15,7 @@ public class WindowsServiceMonitorTests
     private readonly Mock<IServiceControllerWrapper> _controllerMock;
     private readonly HttpClient _httpClient;
     private readonly WindowsServiceMonitor _sut;
+    private readonly FakeTimeProvider _time = new();
 
     public WindowsServiceMonitorTests()
     {
@@ -22,6 +24,18 @@ public class WindowsServiceMonitorTests
         _httpClient = new HttpClient(); // No health check URL
 
         _sut = new WindowsServiceMonitor("TestService", null, _loggerMock.Object, _httpClient, name => _controllerMock.Object);
+    }
+
+    private WindowsServiceMonitor CreateMonitor(FakeWindowsService service)
+        => new("TestService", null, _loggerMock.Object, _httpClient, _ => service, _time);
+
+    /// <summary>
+    /// Moves the fake clock forward in small steps, like the monitor does when it waits for the service.
+    /// </summary>
+    private void Advance(TimeSpan time)
+    {
+        for (var passed = TimeSpan.Zero; passed < time; passed += TimeSpan.FromMilliseconds(500))
+            _time.Advance(TimeSpan.FromMilliseconds(500));
     }
 
     // [R]IGHT: Status Running returns Running
@@ -106,6 +120,49 @@ public class WindowsServiceMonitorTests
         // Assert
         _controllerMock.Verify(c => c.Start(), Times.Once);
         _controllerMock.Verify(c => c.Refresh(), Times.AtLeastOnce);
+    }
+
+    // [B]OUNDARY: Exactly after 30 seconds, the operation fails with a timeout instead of a cancellation
+    [Theory]
+    [InlineData("start", ServiceControllerStatus.Stopped, "StartPending")]
+    [InlineData("stop", ServiceControllerStatus.Running, "StopPending")]
+    public async Task Operation_ThrowsTimeoutException_WhenServiceHangs(string operation, ServiceControllerStatus initialStatus, string finalStatus)
+    {
+        // Arrange: Without the context of the test runner, the monitor continues directly when the clock moves
+        SynchronizationContext.SetSynchronizationContext(null);
+        var sut = CreateMonitor(new FakeWindowsService(initialStatus) { Hangs = true });
+
+        // Act
+        var task = operation == "start" ? sut.StartAsync() : sut.StopAsync();
+        Advance(TimeSpan.FromSeconds(29.5));
+        var completedTooEarly = task.IsCompleted;
+        Advance(TimeSpan.FromSeconds(0.5));
+
+        // Assert
+        Assert.False(completedTooEarly);
+        Assert.True(task.IsCompleted);
+        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task);
+        Assert.Contains("'TestService'", ex.Message);
+        Assert.Contains("30 seconds", ex.Message);
+        Assert.Contains(finalStatus, ex.Message);
+    }
+
+    // [E]RROR: A real cancellation is still reported as a cancellation
+    [Theory]
+    [InlineData("start", ServiceControllerStatus.Stopped)]
+    [InlineData("stop", ServiceControllerStatus.Running)]
+    public async Task Operation_ThrowsOperationCanceledException_WhenCancelled(string operation, ServiceControllerStatus initialStatus)
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource();
+        var sut = CreateMonitor(new FakeWindowsService(initialStatus) { Hangs = true });
+
+        // Act
+        var task = operation == "start" ? sut.StartAsync(cts.Token) : sut.StopAsync(cts.Token);
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
     }
 
     // [R]IGHT: StopAsync calls Stop and Refresh until Stopped

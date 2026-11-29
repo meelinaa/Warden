@@ -8,13 +8,22 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// Monitors a Windows Service's status and optionally its HTTP health check endpoint.
 /// Allows the state machine to check health, start, and stop Windows Services.
 /// </summary>
-public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, ILogger<WindowsServiceMonitor> logger, HttpClient httpClient, Func<string, IServiceControllerWrapper>? controllerFactory = null) : IMonitorTarget
+public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, ILogger<WindowsServiceMonitor> logger, HttpClient httpClient,
+    Func<string, IServiceControllerWrapper>? controllerFactory = null, TimeProvider? timeProvider = null) : IMonitorTarget
 {
+    /// <summary>
+    /// How long starting or stopping a service may take.
+    /// </summary>
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
+
     private readonly string _serviceName = serviceName;
     private readonly string? _healthCheckUrl = healthCheckUrl;
     private readonly ILogger<WindowsServiceMonitor> _logger = logger;
     private readonly HttpClient _httpClient = httpClient;
     private readonly Func<string, IServiceControllerWrapper> _controllerFactory = controllerFactory ?? (name => new ServiceControllerWrapper(name));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <summary>
     /// Checks the health of the Windows Service and its health check URL if configured.
@@ -60,6 +69,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     public async Task StartAsync(CancellationToken ct = default)
     {
         using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
+        long startedAt = _timeProvider.GetTimestamp();
         try
         {
             if (serviceController.Status == ServiceControllerStatus.Running)
@@ -75,25 +85,10 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
             _logger.LogInformation("Attempting to start service {ServiceName}...", _serviceName);
             serviceController.Start();
-
-            TimeSpan timeout = TimeSpan.FromSeconds(30);
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeout);
-
-            while (!cts.IsCancellationRequested)
-            {
-                serviceController.Refresh();
-                if (serviceController.Status == ServiceControllerStatus.Running)
-                {
-                    _logger.LogInformation("Service {ServiceName} started successfully.", _serviceName);
-                    return;
-                }
-                await Task.Delay(500, cts.Token);
-            }
-
-            _logger.LogWarning("Timeout reached while waiting for the service {ServiceName} to start.", _serviceName);
+            await WaitForAsync(serviceController, status => status == ServiceControllerStatus.Running, startedAt, ct);
+            _logger.LogInformation("Service {ServiceName} started successfully.", _serviceName);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             _logger.LogWarning("Operation was canceled while waiting for the service {ServiceName} to start.", _serviceName);
             throw;
@@ -109,6 +104,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     public async Task StopAsync(CancellationToken ct = default)
     {
         using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
+        long startedAt = _timeProvider.GetTimestamp();
         try
         {
             if (serviceController.Status == ServiceControllerStatus.Stopped)
@@ -144,25 +140,10 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
             _logger.LogInformation("Attempting to stop service {ServiceName}...", _serviceName);
             serviceController.Stop();
-
-            TimeSpan timeout = TimeSpan.FromSeconds(30);
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeout);
-
-            while (!cts.IsCancellationRequested)
-            {
-                serviceController.Refresh();
-                if (serviceController.Status == ServiceControllerStatus.Stopped)
-                {
-                    _logger.LogInformation("Service {ServiceName} stopped successfully.", _serviceName);
-                    return;
-                }
-                await Task.Delay(500, cts.Token);
-            }
-
-            _logger.LogWarning("Timeout reached while waiting for the service {ServiceName} to stop.", _serviceName);
+            await WaitForAsync(serviceController, status => status == ServiceControllerStatus.Stopped, startedAt, ct);
+            _logger.LogInformation("Service {ServiceName} stopped successfully.", _serviceName);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             _logger.LogWarning("Operation was canceled while waiting for the service {ServiceName} to stop.", _serviceName);
             throw;
@@ -171,6 +152,27 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         {
             _logger.LogError(ex, "An error occurred while stopping the service {ServiceName}.", _serviceName);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Waits until the status of the service meets the condition and returns that status.
+    /// </summary>
+    /// <param name="startedAt">Start of the whole operation. The time limit applies from this point.</param>
+    /// <exception cref="System.TimeoutException">The time limit was reached.</exception>
+    private async Task<ServiceControllerStatus> WaitForAsync(IServiceControllerWrapper serviceController, Func<ServiceControllerStatus, bool> condition, long startedAt, CancellationToken ct)
+    {
+        while (true)
+        {
+            serviceController.Refresh();
+            ServiceControllerStatus status = serviceController.Status;
+            if (condition(status))
+                return status;
+
+            if (_timeProvider.GetElapsedTime(startedAt) >= OperationTimeout)
+                throw new System.TimeoutException($"Service '{_serviceName}' still has the status {status} after {OperationTimeout.TotalSeconds} seconds.");
+
+            await Task.Delay(PollInterval, _timeProvider, ct);
         }
     }
 }
