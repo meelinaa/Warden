@@ -229,7 +229,7 @@ sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto
 sc.exe start "WardenMonitor"
 ```
 
-If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. It also sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
+If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. If it is returning to the main service at this moment (`Recovering`), it stops the main service again, so only the fallback keeps running. After its next start, it tries the return again. Finally, Warden sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
 
 ---
 

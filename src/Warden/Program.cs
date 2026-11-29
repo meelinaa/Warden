@@ -41,8 +41,8 @@ builder.Services.AddWindowsService(options =>
 });
 
 // When Warden is stopped, a running switch between the services must be completed. Otherwise, possibly none of them is running.
-// Windows services can need up to 3 minutes for it: stop the main service, stop an unhealthy fallback and start it again,
-// with up to 1 minute each. After that, Warden needs up to 30 seconds to send its emails. Normally, it stops at once.
+// Windows services can need up to 3 minutes for it, with up to 1 minute for each step. A failover stops the main service,
+// stops an unhealthy fallback and starts it again. A recovery stops the main service, starts it and then has to stop it again. After that, Warden needs up to 30 seconds to send its emails. Normally, it stops at once.
 builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromMinutes(4));
 
 builder.Services.AddHostedService<Worker>();

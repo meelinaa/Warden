@@ -53,6 +53,9 @@ public class PairStateMachineRandomTests
             main.ChangeRandomly();
             fallback.ChangeRandomly();
             await TickAsync();
+
+            if (random.Next(50) == 0)
+                await RestartWardenAsync();
         }
 
         main.StopMisbehaving();
@@ -71,6 +74,20 @@ public class PairStateMachineRandomTests
             // Nobody has started the main service by hand, so the fallback still replaces it.
             Assert.Equal(PairState.FallbackActive, machine.CurrentState);
             Assert.Equal(HealthStatus.Running, fallback.Status);
+        }
+
+        async Task RestartWardenAsync()
+        {
+            main.Calls.Clear();
+            fallback.Calls.Clear();
+
+            await machine.ShutDownAsync();
+
+            var context = $"fallback: {machine.LastFallbackHealth}, calls: {string.Join(", ", main.Calls)} / {string.Join(", ", fallback.Calls)}";
+            Assert.False(main.Calls.Contains("Start") || fallback.Calls.Count > 0, $"Something unexpected happened at the end. {context}");
+            Assert.False(main.Calls.Contains("Stop") && machine.LastFallbackHealth != HealthStatus.Running, $"Possibly nothing is running. {context}");
+
+            machine = new PairStateMachine("TestPair", main, fallback, policy, time);
         }
 
         async Task TickAsync()

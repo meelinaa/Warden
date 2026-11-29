@@ -289,6 +289,35 @@ public class WorkerTests
         Assert.InRange(time.GetUtcNow() - time.Start, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
     }
 
+    // [R]IGHT: During a recovery, both services are running. When Warden is stopped, only the fallback keeps running.
+    [Fact]
+    public async Task StopAsync_DuringRecovery_StopsMainService()
+    {
+        // Arrange
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        pair.RecoveryThreshold = 1000; // The recovery takes long enough
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(main);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallback);
+        var time = new FakeTimeProvider();
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, time);
+
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next check
+            return _pairManager.Get("TestPair")?.Snapshot is { State: PairState.Recovering, FallbackHealth: HealthStatus.Running };
+        });
+
+        // Act
+        await sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal((HealthStatus.Stopped, HealthStatus.Running), (main.Status, fallback.Status));
+    }
+
     // [R]IGHT: When Warden is stopped, it first sends all alerts, also those that are still being collected
     [Fact]
     public async Task StopAsync_SendsAllAlerts()

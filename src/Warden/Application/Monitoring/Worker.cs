@@ -104,6 +104,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
             }
         }
 
+        await stateMachine.ShutDownAsync();
         await alerts.FlushAsync(EmailTimeout);
     }
 

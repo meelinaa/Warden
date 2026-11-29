@@ -13,4 +13,5 @@ public enum PairTrigger
     HealthCheckOk,
     RecoveryStarted,
     RecoveryConfirmed,
+    RecoveryCancelled,
 }

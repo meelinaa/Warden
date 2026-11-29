@@ -118,6 +118,7 @@ public class PairStateMachine
         _machine.Configure(outageState)
             .OnEntryFromAsync(PairTrigger.DegradedThresholdReached, FailOverAsync)
             .OnEntryFromAsync(PairTrigger.HealthCheckFailed, AbortRecoveryAsync)
+            .OnEntryFromAsync(PairTrigger.RecoveryCancelled, () => TryAsync("stop main target", () => _mainTarget.StopAsync()))
             // Either Warden has started the main service again, or it is running without Warden's help.
             .Permit(PairTrigger.RecoveryStarted, PairState.Recovering)
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
@@ -133,7 +134,8 @@ public class PairStateMachine
             // If it remains stable for enough checks in a row, go back to Healthy.
             .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
             // If it fails again, go back to the fallback.
-            .Permit(PairTrigger.HealthCheckFailed, outageState);
+            .Permit(PairTrigger.HealthCheckFailed, outageState)
+            .Permit(PairTrigger.RecoveryCancelled, outageState);
     }
 
     /// <summary>
@@ -191,6 +193,19 @@ public class PairStateMachine
                 await _fallback.SuperviseAsync(fallbackStatus);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Has to be called when Warden is stopped. During a recovery, both services are running. Without supervision,
+    /// they could do the same work, so Warden stops the main service again. It does not do this if someone else
+    /// has started the main service, or if the fallback is not running or cannot be started by Warden.
+    /// </summary>
+    public async Task ShutDownAsync()
+    {
+        bool isFallbackRunning = _fallbackHealth == HealthStatus.Running && !_fallbackTarget.IsObserveOnly;
+
+        if (_recoveryStartedByWarden && isFallbackRunning && _machine.CanFire(PairTrigger.RecoveryCancelled))
+            await _machine.FireAsync(PairTrigger.RecoveryCancelled);
     }
 
     private void UpdateSnapshot() => Volatile.Write(ref _snapshot, CreateSnapshot());
