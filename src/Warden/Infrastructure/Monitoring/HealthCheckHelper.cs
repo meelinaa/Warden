@@ -17,7 +17,8 @@ internal static class HealthCheckHelper
 
         try
         {
-            HttpResponseMessage response = await httpClient.GetAsync(healthCheckUrl, ct);
+            // Only the status code matters. Loading a large or slow content could take longer than the time limit.
+            using HttpResponseMessage response = await httpClient.GetAsync(healthCheckUrl, HttpCompletionOption.ResponseHeadersRead, ct);
             return response.IsSuccessStatusCode
                 ? new CheckReport(HealthStatus.Running)
                 : new CheckReport(HealthStatus.Crashed, $"The health check URL returned {(int)response.StatusCode} ({response.StatusCode}).");

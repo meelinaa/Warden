@@ -96,6 +96,25 @@ public class HealthCheckHelperTests
         Assert.Equal(new CheckReport(HealthStatus.Crashed, "The health check URL cannot be reached: Connection refused", error), result);
     }
 
+    // [B]OUNDARY: Only the status code matters. A large or slow content must not look like a failure.
+    [Theory]
+    [InlineData(HttpStatusCode.OK, HealthStatus.Running)]
+    [InlineData(HttpStatusCode.InternalServerError, HealthStatus.Crashed)]
+    public async Task CheckUrlHealthAsync_IgnoresContent(HttpStatusCode code, HealthStatus expected)
+    {
+        // Arrange
+        using var content = new EndlessContent();
+        using var httpClient = new HttpClient(new StaticHttpHandler(code) { Content = content }) { Timeout = TimeSpan.FromMilliseconds(200) };
+
+        // Act
+        var result = await HealthCheckHelper.CheckUrlHealthAsync("http://test.local", httpClient, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(expected, result.Status);
+        Assert.Null(result.Error);
+        Assert.True(content.IsDisposed); // Otherwise, the connection could stay open.
+    }
+
     // [B]OUNDARY: An HTTP timeout also ends with a cancellation, but it is a failed check
     [Fact]
     public async Task CheckUrlHealthAsync_ReturnsCrashed_OnHttpTimeout()
