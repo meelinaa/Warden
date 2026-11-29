@@ -25,10 +25,10 @@ string dockerConfigurationPath;
 #endif
 
 DockerClient client = new DockerClientConfiguration(new Uri(dockerConfigurationPath)).CreateClient();
-builder.Services.AddSingleton(client);
+builder.Services.AddSingleton<IDockerClient>(client);
 
 builder.Services.Configure<MonitorSettings>(builder.Configuration.GetSection("MonitorSettings"));
-builder.Services.AddSingleton<MonitorTargetFactory>();
+builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
 builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
 
