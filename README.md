@@ -218,7 +218,7 @@ The log contains every change of a pair's state. Health checks are only logged w
 
 The section `Serilog` in `appsettings.json` contains all settings:
 
-- **Level:** `MinimumLevel`, for example `Debug` for `Default` or only for `Warden`. To keep the log readable, only warnings are logged for web requests and health checks.
+- **Level:** `MinimumLevel`, for example `Debug` as `Default`. `Override` changes the level of single categories, for example `"Override": { "Warden": "Debug" }`. To keep the log readable, only warnings are logged for web requests and health checks by default.
 - **Other folder:** Change `path`, for example to `D:/Logs/warden-.log`. The date is added before `.log`. `%WARDEN_FOLDER%` stands for the folder of `Warden.exe`. Do not use relative paths, because they start in `C:\Windows\System32` for a Windows service.
 - The account that runs Warden needs write access to the folder. Otherwise, there are no log files.
 

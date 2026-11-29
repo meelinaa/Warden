@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,30 @@ public class LoggingSetupTests
         // Assert
         var files = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "logs"), "warden-*.log");
         Assert.Contains(files, file => File.ReadAllText(file).Contains(message));
+    }
+
+    // [B]OUNDARY: Without log settings, the same defaults apply. Otherwise, every failed health check would cause a long stack trace.
+    // The configuration can still change them.
+    [Theory]
+    [InlineData("System.Net.Http.HttpClient.Default.LogicalHandler", null, LogLevel.Information, LogLevel.Warning)]
+    [InlineData("Microsoft.AspNetCore.Hosting.Diagnostics", null, LogLevel.Information, LogLevel.Warning)]
+    [InlineData("Microsoft.Extensions.Diagnostics.HealthChecks.DefaultHealthCheckService", null, LogLevel.Error, LogLevel.Critical)]
+    [InlineData("Warden.Application.Monitoring.Worker", null, LogLevel.Debug, LogLevel.Information)]
+    [InlineData("System.Net.Http.HttpClient.Default.LogicalHandler", "System.Net.Http.HttpClient", LogLevel.Trace, LogLevel.Debug)]
+    public void AddWardenLogging_HasDefaultLevels(string category, string? overrideToDebug, LogLevel disabled, LogLevel enabled)
+    {
+        // Arrange
+        var builder = Host.CreateEmptyApplicationBuilder(null);
+        if (overrideToDebug is not null)
+            builder.Configuration.AddInMemoryCollection([KeyValuePair.Create($"Serilog:MinimumLevel:Override:{overrideToDebug}", (string?)"Debug")]);
+        builder.AddWardenLogging();
+
+        // Act
+        using var host = builder.Build();
+        var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger(category);
+
+        // Assert
+        Assert.Equal((false, true), (logger.IsEnabled(disabled), logger.IsEnabled(enabled)));
     }
 
     // [R]IGHT: The log file is easy to read. Names and states are not in quotes.

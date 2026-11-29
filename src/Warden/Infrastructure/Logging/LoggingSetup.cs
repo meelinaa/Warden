@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging.EventLog;
 using Serilog;
+using Serilog.Events;
 using Serilog.Extensions.Logging;
 
 namespace Warden.Infrastructure.Logging;
@@ -29,7 +30,13 @@ public static class LoggingSetup
 
     private static Serilog.Core.Logger CreateLogger(IConfiguration configuration, string folder)
     {
-        LoggerConfiguration config = new LoggerConfiguration().ReadFrom.Configuration(configuration);
+        // Without these levels, every web request, every health check and every failed request to /health would be logged.
+        // The configuration comes last, so it can change them.
+        LoggerConfiguration config = new LoggerConfiguration()
+            .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+            .MinimumLevel.Override("System.Net.Http.HttpClient", LogEventLevel.Warning)
+            .MinimumLevel.Override("Microsoft.Extensions.Diagnostics.HealthChecks", LogEventLevel.Fatal)
+            .ReadFrom.Configuration(configuration);
 
         // Without any targets, for example with an old appsettings.json, the log would be lost without a message.
         if (!configuration.GetSection("Serilog:WriteTo").Exists())
