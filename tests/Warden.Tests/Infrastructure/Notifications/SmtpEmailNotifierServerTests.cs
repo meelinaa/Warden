@@ -106,7 +106,7 @@ public class SmtpEmailNotifierServerTests
         Assert.IsType<NotSupportedException>(error);
     }
 
-    // [B]OUNDARY: A local mail server like MailHog works without encryption and without a login.
+    // [B]OUNDARY: A local mail server like Mailpit works without encryption and without a login.
     // With None, encryption is not used, even if the server supports it.
     [Theory]
     [InlineData(SmtpSecurity.Auto, false)]

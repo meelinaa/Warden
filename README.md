@@ -226,13 +226,13 @@ If Warden runs as a Windows service, warnings and errors are also in the Windows
 
 ---
 
-## 🐳 Local Development (MailHog)
+## 🐳 Local Development (Mailpit)
 
-Warden ships with a `docker-compose.yml` that starts **MailHog** – a local SMTP test server that captures outgoing emails without sending them.
+Warden ships with a `docker-compose.yml` that starts **Mailpit** – a local SMTP test server that captures outgoing emails without sending them.
 
 ```bash
-# Start MailHog (run from repo root)
-docker-compose up -d
+# Start Mailpit (run from repo root)
+docker compose up -d
 ```
 
 | Port | Purpose |
@@ -343,7 +343,7 @@ Example response:
 
 ### Emails are not arriving
 
-- Confirm MailHog is running: `docker ps` – look for `warden-mailhog`
+- Confirm Mailpit is running: `docker ps` – look for `warden-mailpit`
 - Open [http://localhost:8025](http://localhost:8025) to see captured messages
 - For production SMTP, check firewall rules on port 25/587/465 and the settings for [encryption and login](#-email-with-encryption-and-login)
 - If the log contains `SslHandshakeException`, the computer does not trust the certificate of the mail server, or `Security` does not match the port
@@ -392,7 +392,7 @@ Example response:
 **MailKit over `System.Net.Mail.SmtpClient`**
 - `SmtpClient` has been officially marked `[Obsolete]` since .NET 5 (Microsoft recommends MailKit)
 - `SmtpClient` has no true async support (internally uses `Task.Factory.FromAsync`)
-- It supports modern encryption (`StartTls`, `SslOnConnect`). With `Auto`, a local MailHog still works without any TLS configuration.
+- It supports modern encryption (`StartTls`, `SslOnConnect`). With `Auto`, a local Mailpit still works without any TLS configuration.
 
 **Domain events over direct dependency**
 - `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises `OnMainServiceCrashedAsync`
@@ -422,4 +422,4 @@ This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.
 
 **Dependabot** suggests updates for NuGet packages and GitHub Actions every week, but only if they are at least 14 days old. Security updates do not have to wait.
 
-> **Note:** Since this project does not include a Dockerfile (it only uses Docker Compose for MailHog), no Docker image build step is included in the CI.
+> **Note:** Since this project does not include a Dockerfile (it only uses Docker Compose for Mailpit), no Docker image build step is included in the CI.
