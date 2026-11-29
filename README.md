@@ -437,11 +437,11 @@ Example response:
 - With `Auto`, a local Mailpit still works without any TLS configuration.
 
 **Domain events over direct dependency**
-- `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises `OnMainServiceCrashedAsync`
-- `Worker` acts as the composition root, wiring mail and state machine together → SRP maintained
+- `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises events such as `OnMainServiceCrashedAsync`
+- `Worker` subscribes to these events and passes the alerts on to `PairAlerts`, which sends them → SRP maintained
 
 **Fire-and-forget for email dispatch**
-- Polly retries (2s + 4s + 8s) would block the monitoring tick for up to 14s if awaited
+- If awaited, an email could block the monitoring tick for more than 4 minutes: up to 4 attempts of 1 minute each, plus the pauses (2s + 4s + 8s)
 - `Task.Run` decouples SMTP dispatch from the health-check cycle; failures still reach the logger
 - The emails of a pair are sent one after another, so they arrive in the right order
 - When Warden is stopped, it waits up to 30 seconds for emails that are still being sent
