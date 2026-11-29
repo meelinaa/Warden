@@ -98,37 +98,10 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
     {
         var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.FailureThreshold, pair.RecoveryThreshold);
 
-        stateMachine.OnMainServiceCrashedAsync += (sender, message) =>
-        {
-            _ = Task.Run(async () => // Fire and Forget
-            {
-                try 
-                { 
-                    await _emailNotifier.SendAlertAsync(sender.Name, "MAIN SERVICE CRASHED", message);
-                }
-                catch (Exception ex) 
-                { 
-                    _logger.LogError(ex, "Background email send failed for pair '{PairName}'", sender.Name); 
-                }
-            });
-            return Task.CompletedTask;
-        };
-
-        stateMachine.OnMainServiceRecoveredAsync += (sender, message) =>
-        {
-            _ = Task.Run(async () => // Fire and Forget
-            {
-                try 
-                {
-                    await _emailNotifier.SendAlertAsync(sender.Name, "SERVICE RECOVERED", message); 
-                }
-                catch (Exception ex) 
-                { 
-                    _logger.LogError(ex, "Background email send failed for pair '{PairName}'", sender.Name); 
-                }
-            });
-            return Task.CompletedTask;
-        };
+        stateMachine.OnMainServiceCrashedAsync += (sender, message) => SendAlertInBackground(sender.Name, "MAIN SERVICE CRASHED", message);
+        stateMachine.OnMainServiceRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "SERVICE RECOVERED", message);
+        stateMachine.OnFallbackFailedAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK FAILED", message);
+        stateMachine.OnFallbackRecoveredAsync += (sender, message) => SendAlertInBackground(sender.Name, "FALLBACK RECOVERED", message);
 
         stateMachine.OnOperationFailedAsync += (sender, message) =>
         {
@@ -137,5 +110,24 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         };
 
         return stateMachine;
+    }
+
+    /// <summary>
+    /// Sends an alert in the background (fire and forget), so SMTP retries never delay the health checks.
+    /// </summary>
+    private Task SendAlertInBackground(string pairName, string subject, string message)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _emailNotifier.SendAlertAsync(pairName, subject, message);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Background email send failed for pair '{PairName}'", pairName);
+            }
+        });
+        return Task.CompletedTask;
     }
 }

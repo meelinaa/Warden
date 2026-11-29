@@ -25,6 +25,9 @@ public class PairStateMachine
     private readonly int _failureThreshold;
     private readonly int _recoveryThreshold;
     private readonly CheckStreak _mainChecks = new();
+    private readonly CheckStreak _fallbackChecks = new();
+    private readonly RetryBackoff _fallbackStarts;
+    private bool _fallbackFailureReported;
 
     public string Name { get; }
     public PairState CurrentState => _machine.State;
@@ -33,6 +36,8 @@ public class PairStateMachine
 
     public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
     public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
+    public event Func<PairStateMachine, string, Task>? OnFallbackFailedAsync;
+    public event Func<PairStateMachine, string, Task>? OnFallbackRecoveredAsync;
     public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
 
     /// <summary>
@@ -43,8 +48,9 @@ public class PairStateMachine
     /// <param name="fallbackTarget">The target that takes over when the main target fails.</param>
     /// <param name="failureThreshold">Failed checks in a row before the fallback takes over.</param>
     /// <param name="recoveryThreshold">Successful checks in a row in Recovering before the pair is healthy again.</param>
+    /// <param name="timeProvider">Clock for the pauses between start attempts. Only tests need to replace it.</param>
     public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget,
-        int failureThreshold = DefaultFailureThreshold, int recoveryThreshold = DefaultRecoveryThreshold)
+        int failureThreshold = DefaultFailureThreshold, int recoveryThreshold = DefaultRecoveryThreshold, TimeProvider? timeProvider = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(failureThreshold, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(recoveryThreshold, 1);
@@ -54,6 +60,7 @@ public class PairStateMachine
         _fallbackTarget = fallbackTarget;
         _failureThreshold = failureThreshold;
         _recoveryThreshold = recoveryThreshold;
+        _fallbackStarts = new RetryBackoff(timeProvider ?? TimeProvider.System);
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -107,7 +114,11 @@ public class PairStateMachine
                 {
                     await ReportOperationFailedAsync($"Failed to stop main target for '{Name}': {ex.Message}");
                 }
-                await _fallbackTarget.StartAsync();
+
+                _fallbackChecks.Reset();
+                _fallbackStarts.Reset();
+                _fallbackFailureReported = false;
+                await StartFallbackAsync();
             })
             // As soon as the main service reports OK again, initiate recovery.
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering);
@@ -148,6 +159,8 @@ public class PairStateMachine
         // Safety net: results from the moment Warden is stopping must never cause a failover.
         ct.ThrowIfCancellationRequested();
 
+        bool fallbackWasActive = _machine.State == PairState.FallbackActive;
+
         switch (status)
         {
             case HealthStatus.Running:
@@ -160,6 +173,10 @@ public class PairStateMachine
                 await HandleFailedCheckAsync();
                 break;
         }
+
+        // Only if the fallback was already active, its status was measured after it had been started.
+        if (fallbackWasActive && _machine.State == PairState.FallbackActive)
+            await SuperviseFallbackAsync(fallbackStatus);
     }
 
     /// <summary>
@@ -205,6 +222,82 @@ public class PairStateMachine
 
         if (_mainChecks.Failures >= _failureThreshold && _machine.CanFire(PairTrigger.DegradedThresholdReached))
             await _machine.FireAsync(PairTrigger.DegradedThresholdReached);
+    }
+
+    /// <summary>
+    /// Watches the fallback while it replaces the main service. If it fails, this is reported once
+    /// and Warden keeps trying to start it, with growing pauses between the attempts.
+    /// </summary>
+    private async Task SuperviseFallbackAsync(HealthStatus status)
+    {
+        switch (status)
+        {
+            case HealthStatus.Running:
+                _fallbackChecks.AddSuccess();
+                if (_fallbackChecks.Successes >= _recoveryThreshold)
+                    await HandleStableFallbackAsync();
+                break;
+
+            case HealthStatus.Stopped:
+            case HealthStatus.Paused:
+            case HealthStatus.Crashed:
+                _fallbackChecks.AddFailure();
+                // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
+                if (_fallbackFailureReported || _fallbackChecks.Failures >= _failureThreshold)
+                    await HandleFailedFallbackAsync(status);
+                break;
+        }
+    }
+
+    private async Task HandleStableFallbackAsync()
+    {
+        _fallbackStarts.Reset();
+
+        if (!_fallbackFailureReported)
+            return;
+
+        _fallbackFailureReported = false;
+        if (OnFallbackRecoveredAsync != null)
+            await OnFallbackRecoveredAsync.Invoke(this, $"The fallback for {Name} is running again.");
+    }
+
+    private async Task HandleFailedFallbackAsync(HealthStatus status)
+    {
+        await ReportFallbackFailureAsync($"The fallback for {Name} is down (status: {status}).");
+
+        if (_fallbackStarts.IsDue)
+            await StartFallbackAsync();
+    }
+
+    /// <summary>
+    /// Tries to start the fallback. A failed start is reported instead of thrown, so it can be tried again later.
+    /// </summary>
+    private async Task StartFallbackAsync()
+    {
+        _fallbackStarts.RegisterAttempt();
+
+        try
+        {
+            await _fallbackTarget.StartAsync();
+        }
+        catch (Exception ex)
+        {
+            await ReportOperationFailedAsync($"Failed to start fallback target for '{Name}': {ex.Message}");
+            await ReportFallbackFailureAsync($"The fallback for {Name} could not be started ({ex.Message}).");
+        }
+    }
+
+    /// <summary>
+    /// Reports a failure of the fallback, but only once until it is stable again or the next failover begins.
+    /// </summary>
+    private async Task ReportFallbackFailureAsync(string reason)
+    {
+        if (_fallbackFailureReported)
+            return;
+
+        _fallbackFailureReported = true;
+        if (OnFallbackFailedAsync != null)
+            await OnFallbackFailedAsync.Invoke(this, $"{reason} The service may be unavailable. Warden keeps trying to start the fallback.");
     }
 
     private async Task ReportOperationFailedAsync(string message)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
@@ -122,6 +123,31 @@ public class WorkerTests
 
         // Assert
         await mailSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // [R]IGHT: The admin learns that the fallback failed and when it is running again
+    [Fact]
+    public async Task CreatePair_SendsEmails_WhenFallbackFailsAndRecovers()
+    {
+        // Arrange
+        var subjects = new ConcurrentQueue<string>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("FallbackPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string _) => { subjects.Enqueue(subject); return Task.CompletedTask; });
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped) { StartError = new Exception("port in use") };
+        var pair = new MonitorPairConfig { Name = "FallbackPair", FailureThreshold = 1, RecoveryThreshold = 1 };
+        var machine = _sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Crashed), fallback);
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        // Act
+        await machine.TickAsync(CancellationToken.None); // Failover, the fallback cannot be started
+        fallback.StartError = null;
+        await machine.TickAsync(CancellationToken.None); // The fallback is started
+        await machine.TickAsync(CancellationToken.None); // The fallback is running
+
+        // Assert
+        await Wait.UntilAsync(() => subjects.Count >= 3);
+        Assert.Equal(["FALLBACK FAILED", "FALLBACK RECOVERED", "MAIN SERVICE CRASHED"], subjects.Order());
     }
 
     // [E]RROR: Exception in background email task is caught and logged

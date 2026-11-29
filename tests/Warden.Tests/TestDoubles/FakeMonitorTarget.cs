@@ -1,0 +1,43 @@
+using Warden.Domain.Monitoring;
+
+namespace Warden.Tests.TestDoubles;
+
+/// <summary>
+/// In-memory target that behaves like a real service: starting and stopping it changes its status.
+/// </summary>
+public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
+{
+    public HealthStatus Status { get; set; } = status;
+
+    /// <summary>
+    /// The status after a successful start. Use Crashed for a service that is not ready yet.
+    /// </summary>
+    public HealthStatus StatusAfterStart { get; set; } = HealthStatus.Running;
+
+    /// <summary>
+    /// If set, every start fails with this error.
+    /// </summary>
+    public Exception? StartError { get; set; }
+
+    public int Starts { get; private set; }
+    public int Stops { get; private set; }
+
+    public Task StartAsync(CancellationToken ct = default)
+    {
+        Starts++;
+        if (StartError is not null)
+            return Task.FromException(StartError);
+
+        Status = StatusAfterStart;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        Stops++;
+        Status = HealthStatus.Stopped;
+        return Task.CompletedTask;
+    }
+
+    public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default) => Task.FromResult(Status);
+}

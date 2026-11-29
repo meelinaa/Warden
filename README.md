@@ -10,7 +10,7 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 
 - **Multi-Target Monitoring:** Windows Services, Docker Containers, HTTP/HTTPS endpoints
 - **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
-- **Email Alerts:** Instant notifications on crash, failover, and recovery via MailKit (SMTP)
+- **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP)
 - **REST API:** Real-time pair status via `GET /api/v1/pairs` and `GET /api/v1/pairs/{name}`
 - **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1`
 
@@ -178,6 +178,13 @@ Example response:
 - This means the Main service never reported `Running` after recovery
 - Check if the Main service process starts correctly outside of Warden
 - Inspect `GET /api/v1/pairs/{name}` – `lastMainHealth` will show the current health reading
+
+### Email "FALLBACK FAILED"
+
+- The fallback could not be started, or several checks in a row failed (`FailureThreshold`). The service may be unavailable.
+- Warden keeps trying to start the fallback: with the next check, then with pauses that grow from 5 seconds to 1 minute
+- If the fallback is running but its health check fails, starting it has no effect. Check it manually, Warden does not restart it.
+- Once the fallback is stable again (`RecoveryThreshold`), Warden sends "FALLBACK RECOVERED"
 
 ### Windows Service fails to start
 
