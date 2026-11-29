@@ -200,7 +200,7 @@ The default settings are made for a local test server. For a real mail server, u
   Then make sure that only administrators and the service can read it (run as Administrator). If the service uses a different account than `LocalSystem`, this account needs read access as well.
 
   ```powershell
-  icacls C:\Deploy\Warden\appsettings.Production.json /inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:R"
+  icacls "C:\Program Files\Warden\appsettings.Production.json" /inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:R"
   ```
 
   Do not use environment variables for a Windows service. They are saved in the registry, where every user of the computer can read them.
@@ -245,16 +245,18 @@ The default `appsettings.json` already points to `localhost:1025`, so no changes
 
 ## 📦 Deployment (Windows Service)
 
-Quick start:
+Quick start (run as Administrator):
 
 ```powershell
 # 1. Publish
-dotnet publish ./src/Warden/Warden.csproj -c Release -r win-x64 --self-contained false -o C:\Deploy\Warden
+dotnet publish ./src/Warden/Warden.csproj -c Release -r win-x64 --self-contained false -o "C:\Program Files\Warden"
 
-# 2. Install (run as Administrator)
-sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto DisplayName= "Warden Monitor Service"
-sc.exe start "WardenMonitor"
+# 2. Install. The path contains a space, so it must be in quotes inside the single quotes.
+New-Service -Name "WardenMonitor" -BinaryPathName '"C:\Program Files\Warden\Warden.exe"' -DisplayName "Warden Monitor Service" -StartupType Automatic
+Start-Service "WardenMonitor"
 ```
+
+> ⚠️ **Only administrators may change files in this folder.** The service has full access to the computer (`LocalSystem`). Whoever can replace `Warden.exe` gets the same access, and whoever can change the settings decides which services Warden starts and stops. `C:\Program Files` is protected by default. A new folder directly on `C:\`, for example `C:\Warden`, is not: By default, every signed-in user can change files there.
 
 If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. If it is returning to the main service at this moment (`Recovering`), it stops the main service again, so only the fallback keeps running. After its next start, it tries the return again. Finally, Warden sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
 
