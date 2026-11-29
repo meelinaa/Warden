@@ -611,7 +611,8 @@ public class WindowsServiceMonitorTests
         var sut = CreateMonitor(services);
         var firstStop = sut.StopAsync();
         Advance(TimeSpan.FromSeconds(30));
-        await Assert.ThrowsAsync<System.TimeoutException>(() => firstStop);
+        Assert.True(firstStop.IsCompleted);
+        await Assert.ThrowsAsync<System.TimeoutException>(() => firstStop.WaitAsync(TimeSpan.FromSeconds(5)));
         service.ChangeDuration = TimeSpan.Zero;
 
         // Act
@@ -675,9 +676,10 @@ public class WindowsServiceMonitorTests
         var endedTooEarly = task.IsCompleted;
         Advance(TimeSpan.FromMilliseconds(500));
 
-        // Assert
+        // Assert: The limit of WaitAsync causes a TimeoutException as well, so the message is important
         Assert.False(endedTooEarly);
-        await Assert.ThrowsAsync<System.TimeoutException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+        var ex = await Assert.ThrowsAsync<System.TimeoutException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("Service 'TestService' still has the status Running after 30 seconds.", ex.Message);
     }
 
     // [R]IGHT: StopAsync calls Stop and Refresh until Stopped
