@@ -1,58 +1,15 @@
-using Microsoft.Extensions.Time.Testing;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
-using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Domain.StateMachine;
 
 /// <summary>
 /// Tests what happens when the fallback itself fails while it replaces the main service.
 /// </summary>
-public class PairStateMachineFallbackTests
+public class PairStateMachineFallbackTests : PairSimulation
 {
-    private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
-
-    private readonly FakeMonitorTarget _main = new(HealthStatus.Running);
-    private readonly FakeMonitorTarget _fallback = new(HealthStatus.Stopped);
-    private readonly FakeTimeProvider _time = new();
-    private readonly List<string> _failures = [];
-    private readonly List<string> _recoveries = [];
-    private readonly List<string> _failedOperations = [];
-
-    private async Task<PairStateMachine> CreateHealthyPairAsync(int failureThreshold = 3, int recoveryThreshold = 2)
-    {
-        var policy = new PairPolicy { FailureThreshold = failureThreshold, RecoveryThreshold = recoveryThreshold };
-        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
-        machine.OnFallbackFailedAsync += (_, message) => { _failures.Add(message); return Task.CompletedTask; };
-        machine.OnFallbackRecoveredAsync += (_, message) => { _recoveries.Add(message); return Task.CompletedTask; };
-        machine.OnOperationFailedAsync += (_, message) => { _failedOperations.Add(message); return Task.CompletedTask; };
-        await machine.FireAsync(PairTrigger.Initialized);
-        return machine;
-    }
-
-    private TimeSpan Elapsed => _time.GetUtcNow() - _time.Start;
-
-    /// <summary>
-    /// Lets the main service fail until the fallback takes over.
-    /// </summary>
-    private async Task FailOverAsync(PairStateMachine machine)
-    {
-        _main.Status = HealthStatus.Crashed;
-
-        for (var i = 0; i < 10 && machine.CurrentState != PairState.FallbackActive; i++)
-            await TickAsync(machine);
-
-        Assert.Equal(PairState.FallbackActive, machine.CurrentState);
-    }
-
-    private async Task TickAsync(PairStateMachine machine, int times = 1)
-    {
-        for (var i = 0; i < times; i++)
-        {
-            await machine.TickAsync(CancellationToken.None);
-            _time.Advance(CheckInterval);
-        }
-    }
+    private Task<PairStateMachine> CreateHealthyPairAsync(int failureThreshold = 3, int recoveryThreshold = 2)
+        => CreateHealthyPairAsync(new PairPolicy { FailureThreshold = failureThreshold, RecoveryThreshold = recoveryThreshold });
 
     // [E]RROR: A failed start is reported at once and repeated with the next check
     [Fact]
