@@ -7,6 +7,7 @@ using Microsoft.Extensions.Time.Testing;
 using MimeKit;
 using Moq;
 using Warden.Application.Configuration;
+using Warden.Application.Notifications;
 using Warden.Infrastructure.Notifications;
 using Warden.Tests.TestDoubles;
 
@@ -93,6 +94,39 @@ public class SmtpEmailNotifierTests
         _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, expected, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // [E]RROR: If the server finally rejects the content (5xx), for example as spam, the same email would never be accepted.
+    // The caller has to know this, because other emails may still be accepted.
+    [Fact]
+    public async Task SendAlertAsync_ThrowsEmailRejected_WhenContentIsFinallyRejected()
+    {
+        // Arrange
+        _clientMock.Setup(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<ITransferProgress>()))
+                   .ThrowsAsync(new SmtpCommandException(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.TransactionFailed, "spam"));
+        var sut = CreateNotifier();
+
+        // Act & Assert
+        var error = await Assert.ThrowsAsync<EmailRejectedException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        Assert.Equal("The mail server has rejected the email: spam", error.Message);
+        VerifyConnectionAttempts(1);
+    }
+
+    // [I]NVERSE: A temporary problem (4xx) or an unknown recipient affects all emails, so it is worth trying again later
+    [Theory]
+    [InlineData(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.InsufficientStorage)]
+    [InlineData(SmtpErrorCode.MessageNotAccepted, (SmtpStatusCode)499)]
+    [InlineData(SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxUnavailable)]
+    public async Task SendAlertAsync_ThrowsOriginalError_WhenEmailMayBeAcceptedLater(SmtpErrorCode errorCode, SmtpStatusCode statusCode)
+    {
+        // Arrange
+        _clientMock.Setup(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<ITransferProgress>()))
+                   .ThrowsAsync(new SmtpCommandException(errorCode, statusCode, "later"));
+        var sut = CreateNotifier();
+
+        // Act & Assert
+        await Assert.ThrowsAsync<SmtpCommandException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        VerifyConnectionAttempts(4);
+    }
+
     // [E]RROR: Too many failed logins could lock the account, so a wrong password is not tried again at once
     [Fact]
     public async Task SendAlertAsync_DoesNotRetry_WhenLoginFails()
@@ -151,7 +185,7 @@ public class SmtpEmailNotifierTests
         time.Advance(TimeSpan.FromTicks(1));
         await Wait.UntilAsync(() => _clientMock.Invocations.Count(i => i.Method.Name == nameof(ISmtpClient.ConnectAsync)) == 2);
         Assert.False(sending.IsCompleted);
-        Assert.Equal("The mail server did not accept the email within 60 seconds.", Assert.Single(_logger.Entries).Exception?.Message);
+        Assert.EndsWith("Reason: The mail server did not accept the email within 60 seconds.", Assert.Single(_logger.Entries).Message);
     }
 
     // [B]OUNDARY: After a short problem, even the last of the three retries is enough
@@ -184,7 +218,16 @@ public class SmtpEmailNotifierTests
         await Assert.ThrowsAsync<IOException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
         VerifyConnectionAttempts(4);
         Assert.Empty(_sentMessages);
-        Assert.Equal(3, _logger.Entries.Count(e => e.Level == LogLevel.Warning)); // One for each retry
+
+        // The log contains one entry for each retry, but no stack traces. Otherwise, a long outage would fill it.
+        Assert.Equal(
+            [
+                "Email send failed. Retrying (1/3) in 0s. Reason: Network error",
+                "Email send failed. Retrying (2/3) in 0s. Reason: Network error",
+                "Email send failed. Retrying (3/3) in 0s. Reason: Network error"
+            ],
+            _logger.Entries.Select(e => e.Message));
+        Assert.All(_logger.Entries, e => Assert.Null(e.Exception));
     }
 
     // [R]IGHT: The pauses become longer, so a short problem has enough time to pass

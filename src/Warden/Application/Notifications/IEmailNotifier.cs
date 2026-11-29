@@ -10,6 +10,7 @@ public interface IEmailNotifier
     /// Asynchronously sends an email alert.
     /// Used to notify administrators when a service state changes critically.
     /// </summary>
-    /// <exception cref="Exception">The email could not be sent.</exception>
+    /// <exception cref="EmailRejectedException">The email will never be accepted, so sending it again would not help.</exception>
+    /// <exception cref="Exception">The email could not be sent. It may be possible later.</exception>
     Task SendAlertAsync(string pairName, string subject, string message);
 }

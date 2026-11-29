@@ -28,6 +28,8 @@ public sealed class FakeSmtpServer : IAsyncDisposable
         _acceptTask = AcceptClientsAsync();
     }
 
+    public bool RejectsEmails { get; init; }
+
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public X509Certificate2 Certificate { get; } = CreateCertificate();
@@ -100,7 +102,7 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                     while (await ReadLineAsync(stream, ct) is { } emailLine && emailLine != ".")
                         email.Append(emailLine).Append('\n');
                     Received.Enqueue($"{prefix}EMAIL {email}");
-                    await WriteLineAsync(stream, "250 accepted", ct);
+                    await WriteLineAsync(stream, RejectsEmails ? "554 looks like spam" : "250 accepted", ct);
                     break;
 
                 case "QUIT":

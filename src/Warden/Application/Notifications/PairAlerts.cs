@@ -1,8 +1,9 @@
 namespace Warden.Application.Notifications;
 
 /// <summary>
-/// Sends the alerts of a pair by email, in the background and in the right order. If an alert is repeated too often,
-/// further ones are collected and sent together, so an unstable service cannot flood the inbox.
+/// Sends the alerts of a pair by email, in the background and in the right order. If the mail server is down,
+/// Warden keeps trying for 24 hours. If an alert is repeated too often, further ones are collected and sent together,
+/// so an unstable service cannot flood the inbox.
 /// This class is not thread-safe. Only the monitoring loop of the pair may use it.
 /// </summary>
 public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier emailNotifier, ILogger logger, TimeProvider timeProvider)
@@ -13,12 +14,16 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     /// </summary>
     private const int MaxImmediateAlerts = 3;
 
+    private static readonly TimeSpan MaxRetryTime = TimeSpan.FromHours(24);
+    private static readonly TimeSpan MaxRetryPause = TimeSpan.FromMinutes(15);
+
     private readonly Dictionary<string, (long CooldownStart, int Count)> _immediateAlerts = [];
     private readonly List<Alert> _collectedAlerts = [];
     private Alert? _latestAlert;
+    private TaskCompletionSource _retryNow = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Completes when all emails so far have been sent or have failed.
+    /// Completes when all emails so far have been sent, or when Warden has given up on them.
     /// </summary>
     internal Task PendingEmails { get; private set; } = Task.CompletedTask;
 
@@ -50,13 +55,15 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     }
 
     /// <summary>
-    /// Sends the collected alerts at once and waits until all emails have been sent or have failed, but not longer than the limit.
+    /// Sends all collected and failed alerts at once and waits for these emails, but not longer than the limit.
     /// Has to be called when Warden is stopped. Otherwise, these alerts would be lost.
     /// </summary>
     public async Task FlushAsync(TimeSpan limit)
     {
         if (_collectedAlerts.Count > 0)
             SendSummary();
+
+        EndRetryPause();
 
         try
         {
@@ -113,24 +120,59 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     }
 
     /// <summary>
-    /// Sends an email in the background, after all previous ones.
+    /// Sends an email in the background, after all previous ones. It contains the current time, because it may be delayed.
     /// </summary>
     private void SendEmail(string subject, string message)
     {
+        string text = $"{message}{Environment.NewLine}{Environment.NewLine}Time: {timeProvider.GetLocalNow():yyyy-MM-dd HH:mm:ss zzz}";
+        long createdAt = timeProvider.GetTimestamp();
+
         Task previousEmails = PendingEmails;
         PendingEmails = Task.Run(async () =>
         {
-            await previousEmails; // Never fails, because all errors are logged below.
+            await previousEmails; // Never fails, because all errors are logged.
+            await SendWithRetriesAsync(subject, text, createdAt);
+        });
+
+        EndRetryPause(); // The mail server may be available again, so the new email should not have to wait.
+    }
+
+    /// <summary>
+    /// Sends an email. The notifier itself only bridges a short problem. If it gives up, for example because
+    /// the mail server is being updated, the email is sent again later, with growing pauses.
+    /// </summary>
+    private async Task SendWithRetriesAsync(string subject, string text, long createdAt)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            Task retryNow = Volatile.Read(ref _retryNow).Task; // Before the attempt, so a request during the attempt is not missed.
             try
             {
-                await emailNotifier.SendAlertAsync(pairName, subject, message);
+                await emailNotifier.SendAlertAsync(pairName, subject, text);
+                return;
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Background email send failed for pair '{PairName}'", pairName);
+                bool givesUp = ex is EmailRejectedException || timeProvider.GetElapsedTime(createdAt) >= MaxRetryTime;
+                TimeSpan pause = TimeSpan.FromMinutes(Math.Min(MaxRetryPause.TotalMinutes, Math.Pow(2, attempt - 1)));
+                string nextStep = givesUp
+                    ? "It will not be sent again. The log contains all alerts."
+                    : $"The next attempt is in {pause.TotalMinutes} minutes or with the next alert.";
+
+                // The stack trace is always the same, so it is only logged once.
+                logger.LogError(attempt == 1 ? ex : null, "Background email send failed for pair '{PairName}' ({Subject}): {Error}. {NextStep}",
+                    pairName, subject, ex.Message.TrimEnd('.'), nextStep);
+
+                if (givesUp)
+                    return;
+
+                await retryNow.WaitAsync(pause, timeProvider).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
-        });
+        }
     }
+
+    private void EndRetryPause()
+        => Interlocked.Exchange(ref _retryNow, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
 
     private sealed record Alert(string Subject, string Message, long Timestamp, DateTimeOffset Time);
 }

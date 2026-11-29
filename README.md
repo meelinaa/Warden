@@ -21,7 +21,7 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 - **.NET 10 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
 - **Stateless State Machine** – declarative transition configuration with async entry/exit actions
 - **MailKit for SMTP** – replaces the obsolete `System.Net.Mail.SmtpClient`
-- **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures
+- **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
 
@@ -152,6 +152,8 @@ The default settings are made for a local test server. For a real mail server, u
 - **Certificate:** The computer must trust the certificate of the mail server, and it must be possible to check whether it has been revoked. If your company has its own certificate authority, install its root certificate. Otherwise, Warden sends nothing, and the log names the reason.
 - **Password:** Warden never sends it without encryption, not even with `Auto`. Servers that only accept OAuth are not supported.
 - **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
+- **Mail server is down:** Warden keeps the alerts and tries to send them again for 24 hours, with pauses that grow from 1 to 15 minutes. A new alert causes an attempt at once. The emails arrive in the right order, and each one contains the time of its alert. Only if Warden itself is stopped during this time, the waiting emails are lost. The log always contains all alerts.
+- **Rejected email:** If the mail server finally rejects an email, for example as spam, Warden does not send it again. Otherwise, it would block all further alerts.
 
 **The password must not be in `appsettings.json`,** because that file is in the repository. Use one of these places instead:
 
@@ -313,7 +315,7 @@ Example response:
 - Open [http://localhost:8025](http://localhost:8025) to see captured messages
 - For production SMTP, check firewall rules on port 25/587/465 and the settings for [encryption and login](#-email-with-encryption-and-login)
 - If the log contains `SslHandshakeException`, the computer does not trust the certificate of the mail server, or `Security` does not match the port
-- Check Warden logs for `"Background email send failed"` – this means all 3 Polly retries failed
+- Check Warden logs for `"Background email send failed"` – this means all 3 Polly retries failed. The entry contains the reason and what Warden does next.
 
 ### State machine stuck in FallbackActive
 

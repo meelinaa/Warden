@@ -42,15 +42,16 @@ public class SmtpEmailNotifier : IEmailNotifier
         _timeProvider = timeProvider ?? TimeProvider.System;
 
         // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
-        // A failed login is not repeated, because too many of them could lock the account.
+        // A failed login is not repeated, because too many of them could lock the account. A rejected email would be rejected again.
         _retryPolicy = Policy
-            .Handle<Exception>(ex => ex is not AuthenticationException)
+            .Handle<Exception>(ex => ex is not AuthenticationException and not EmailRejectedException)
             .WaitAndRetryAsync(
                 retryCount: 3,
                 sleepDurationProvider: retryPause ?? GetRetryPause,
                 onRetry: (exception, timeSpan, retryCount, context) =>
                 {
-                    _logger.LogWarning(exception, "Email send failed. Retrying ({RetryCount}/3) in {Delay}s...", retryCount, timeSpan.TotalSeconds);
+                    _logger.LogWarning("Email send failed. Retrying ({RetryCount}/3) in {Delay}s. Reason: {Error}",
+                        retryCount, timeSpan.TotalSeconds, exception.Message);
                 });
     }
 
@@ -83,6 +84,7 @@ public class SmtpEmailNotifier : IEmailNotifier
     }
 
     /// <exception cref="TimeoutException">The attempt took too long.</exception>
+    /// <exception cref="EmailRejectedException">The mail server does not accept the content of the email.</exception>
     private async Task SendAsync(MimeMessage email, SmtpSettings smtpConfig)
     {
         using ISmtpClient client = _clientFactory();
@@ -105,6 +107,11 @@ public class SmtpEmailNotifier : IEmailNotifier
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             throw new TimeoutException($"The mail server did not accept the email within {AttemptTimeout.TotalSeconds} seconds.");
+        }
+        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode >= 500)
+        {
+            // A 4xx code stands for a temporary problem. All other errors, for example an unknown recipient, affect every email.
+            throw new EmailRejectedException($"The mail server has rejected the email: {ex.Message}", ex);
         }
 
         try

@@ -2,6 +2,7 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Options;
 using Warden.Application.Configuration;
+using Warden.Application.Notifications;
 using Warden.Infrastructure.Notifications;
 using Warden.Tests.TestDoubles;
 
@@ -123,6 +124,21 @@ public class SmtpEmailNotifierServerTests
         Assert.Equal("EHLO", received[0]);
         Assert.StartsWith("EMAIL ", received[1]);
         Assert.Equal(2, received.Length);
+    }
+
+    // [E]RROR: The server accepts the connection, but rejects the content of the email
+    [Fact]
+    public async Task SendAlertAsync_ThrowsEmailRejected_WhenServerRejectsContent()
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer { RejectsEmails = true };
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.None);
+
+        // Assert
+        Assert.Single(received, entry => entry.StartsWith("EMAIL "));
+        Assert.Equal("The mail server has rejected the email: looks like spam", Assert.IsType<EmailRejectedException>(error).Message);
     }
 
     // [E]RROR: The server rejects the login. The error names the reason, but neither the error nor the log contains the password.

@@ -1,7 +1,7 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Warden.Application.Configuration;
 using Warden.Application.Notifications;
@@ -21,8 +21,9 @@ public class PairAlertsTests
 
     private readonly Mock<IEmailNotifier> _emailNotifierMock = new();
     private readonly CapturingLogger<PairAlerts> _logger = new();
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 29, 18, 0, 0, TimeSpan.Zero));
+    private readonly ObservableTimeProvider _time = new(new DateTimeOffset(2026, 11, 29, 18, 0, 0, TimeSpan.Zero));
     private readonly List<(string Subject, string Message)> _emails = [];
+    private volatile bool _isMailServerDown;
 
     public PairAlertsTests()
     {
@@ -31,6 +32,9 @@ public class PairAlertsTests
             .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
             .Returns((string _, string subject, string message) =>
             {
+                if (_isMailServerDown)
+                    return Task.FromException(new IOException("SMTP down"));
+
                 _emails.Add((subject, message));
                 return Task.CompletedTask;
             });
@@ -67,7 +71,7 @@ public class PairAlertsTests
 
         // Assert
         Assert.Equal([Crashed, Crashed, Crashed, Recovered], await GetSubjectsAsync(sut));
-        Assert.Equal("MAIN SERVICE CRASHED number 3", _emails[2].Message);
+        Assert.Equal(["MAIN SERVICE CRASHED number 3", "", "Time: 2026-11-29 18:00:00 +00:00"], _emails[2].Message.Split(Environment.NewLine));
     }
 
     // [B]OUNDARY: The summary is sent exactly when the cooldown has passed since the first collected alert
@@ -104,7 +108,9 @@ public class PairAlertsTests
                 "The latest alert was SERVICE RECOVERED at 2026-11-29 18:03:00 +00:00:",
                 "SERVICE RECOVERED number 1",
                 "",
-                "All alerts are also in the log."
+                "All alerts are also in the log.",
+                "",
+                "Time: 2026-11-29 18:12:00 +00:00"
             ],
             _emails[6].Message.Split(Environment.NewLine));
     }
@@ -352,14 +358,94 @@ public class PairAlertsTests
         Assert.Equal("SMTP down", error.Exception?.Message);
     }
 
-    // [E]RROR: If an email cannot be sent, this is logged and the next ones are still sent
+    // [R]IGHT: While the mail server is down, Warden keeps trying. The pauses grow up to 15 minutes.
     [Fact]
-    public async Task SendAsync_LogsFailedEmail_AndSendsNextOne()
+    public async Task SendAsync_RetriesFailedEmail_WithGrowingPauses()
+    {
+        // Arrange
+        var attempts = new ConcurrentQueue<double>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Returns(() =>
+            {
+                attempts.Enqueue((_time.GetUtcNow() - _time.Start).TotalMinutes);
+                return attempts.Count < 8 ? Task.FromException(new IOException("SMTP down")) : Task.CompletedTask;
+            });
+        var sut = CreateAlerts();
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        foreach (var minutes in new[] { 1, 2, 4, 8, 15, 15, 15 })
+        {
+            await Wait.UntilAsync(() => _time.Waits > 0 && _time.Waits == attempts.Count); // The pause after this attempt has begun
+            var attemptsSoFar = attempts.Count;
+            _time.Advance(TimeSpan.FromMinutes(minutes) - Tick);
+            await Task.Delay(10); // Enough time for an attempt that comes too early
+            _time.Advance(Tick);
+            await Wait.UntilAsync(() => attempts.Count > attemptsSoFar);
+        }
+
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal([0, 1, 3, 7, 15, 30, 45, 60], attempts);
+    }
+
+    // [C]ROSS-CHECK: A new alert does not have to wait for the end of a pause. All emails arrive in the right order,
+    // and their times show when the alerts occurred, not when the emails were sent.
+    [Fact]
+    public async Task SendAsync_RetriesAtOnce_WhenThereIsNewAlert()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+        await sut.SendAsync(Crashed, "first");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+        _time.Advance(TimeSpan.FromSeconds(30));
+        _isMailServerDown = false;
+
+        // Act
+        await sut.SendAsync(Recovered, "second");
+
+        // Assert
+        Assert.Equal([Crashed, Recovered], await GetSubjectsAsync(sut));
+        Assert.Equal(["first", "", "Time: 2026-11-29 18:00:00 +00:00"], _emails[0].Message.Split(Environment.NewLine));
+        Assert.Equal(["second", "", "Time: 2026-11-29 18:00:30 +00:00"], _emails[1].Message.Split(Environment.NewLine));
+    }
+
+    // [B]OUNDARY: After 24 hours, Warden gives up on an email. The next ones are still sent.
+    [Fact]
+    public async Task SendAsync_GivesUp_After24Hours()
     {
         // Arrange
         _emailNotifierMock
             .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
-            .ThrowsAsync(new Exception("SMTP down"));
+            .ThrowsAsync(new IOException("SMTP down"));
+        var sut = CreateAlerts();
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+
+        // Act & Assert: An attempt just before the limit leads to another pause, the one after the limit does not
+        _time.Advance(TimeSpan.FromHours(24) - Tick);
+        await Wait.UntilAsync(() => _time.Waits == 2);
+        Assert.False(sut.PendingEmails.IsCompleted);
+
+        _time.Advance(Tick);
+        await sut.SendAsync(Recovered, ""); // Causes the next attempt at once
+        Assert.Equal([Recovered], await GetSubjectsAsync(sut));
+        Assert.Equal(
+            "Background email send failed for pair 'TestPair' (MAIN SERVICE CRASHED): SMTP down. It will not be sent again. The log contains all alerts.",
+            _logger.Entries.Last(e => e.Level == LogLevel.Error).Message);
+    }
+
+    // [E]RROR: If the mail server finally rejects an email, for example as spam, this must not block all further alerts
+    [Fact]
+    public async Task SendAsync_GivesUpAtOnce_WhenEmailIsRejected()
+    {
+        // Arrange
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .ThrowsAsync(new EmailRejectedException("The mail server has rejected the email: spam", new Exception()));
         var sut = CreateAlerts();
 
         // Act
@@ -368,8 +454,51 @@ public class PairAlertsTests
 
         // Assert
         Assert.Equal([Recovered], await GetSubjectsAsync(sut));
-        var error = Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.Contains("TestPair", error.Message);
-        Assert.Equal("SMTP down", error.Exception?.Message);
+        Assert.Equal(0, _time.Waits);
+        Assert.EndsWith("The mail server has rejected the email: spam. It will not be sent again. The log contains all alerts.",
+            Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error).Message);
+    }
+
+    // [R]IGHT: When Warden is stopped during a pause, it tries to send the email once more
+    [Fact]
+    public async Task FlushAsync_RetriesAtOnce()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+        _isMailServerDown = false;
+
+        // Act
+        await sut.FlushAsync(TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal([Crashed], _emails.Select(email => email.Subject));
+    }
+
+    // [E]RROR: Every failed attempt is logged, but the long stack trace only once for each email
+    [Fact]
+    public async Task SendAsync_LogsFailedAttempts()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await Wait.UntilAsync(() => _time.Waits == 2);
+
+        // Assert
+        var errors = _logger.Entries.Where(e => e.Level == LogLevel.Error).ToList();
+        Assert.Equal(
+            [
+                "Background email send failed for pair 'TestPair' (MAIN SERVICE CRASHED): SMTP down. The next attempt is in 1 minutes or with the next alert.",
+                "Background email send failed for pair 'TestPair' (MAIN SERVICE CRASHED): SMTP down. The next attempt is in 2 minutes or with the next alert."
+            ],
+            errors.Select(e => e.Message));
+        Assert.Equal([true, false], errors.Select(e => e.Exception is IOException));
     }
 }
