@@ -7,6 +7,8 @@ namespace Warden.Tests.TestDoubles;
 /// </summary>
 public sealed class StaticHttpHandler(HttpStatusCode statusCode) : HttpMessageHandler
 {
+    public HttpStatusCode StatusCode { get; set; } = statusCode;
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        => Task.FromResult(new HttpResponseMessage(statusCode));
+        => Task.FromResult(new HttpResponseMessage(StatusCode));
 }

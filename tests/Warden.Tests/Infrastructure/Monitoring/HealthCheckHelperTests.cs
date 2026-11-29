@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using Moq;
 using Moq.Protected;
 using System.Net;
@@ -10,13 +9,11 @@ namespace Warden.Tests.Infrastructure.Monitoring;
 
 public class HealthCheckHelperTests
 {
-    private readonly Mock<ILogger<IMonitorTarget>> _loggerMock;
     private readonly Mock<HttpMessageHandler> _handlerMock;
     private readonly HttpClient _httpClient;
 
     public HealthCheckHelperTests()
     {
-        _loggerMock = new Mock<ILogger<IMonitorTarget>>();
         _handlerMock = new Mock<HttpMessageHandler>();
         _httpClient = new HttpClient(_handlerMock.Object);
     }
@@ -29,10 +26,10 @@ public class HealthCheckHelperTests
     public async Task CheckUrlHealthAsync_ReturnsRunning_WhenUrlIsNullOrWhiteSpace(string? url)
     {
         // Act
-        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", url, _httpClient, CancellationToken.None);
+        var result = await HealthCheckHelper.CheckUrlHealthAsync(url, _httpClient, CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Running, result);
+        Assert.Equal(new CheckReport(HealthStatus.Running), result);
     }
 
     // [R]IGHT: Valid URL returns success
@@ -50,10 +47,10 @@ public class HealthCheckHelperTests
             .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
 
         // Act
-        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", _httpClient, CancellationToken.None);
+        var result = await HealthCheckHelper.CheckUrlHealthAsync("http://test.local", _httpClient, CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Running, result);
+        Assert.Equal(new CheckReport(HealthStatus.Running), result);
     }
 
     // [B]OUNDARY: Valid URL returns non-success
@@ -71,10 +68,10 @@ public class HealthCheckHelperTests
             .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.InternalServerError));
 
         // Act
-        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", _httpClient, CancellationToken.None);
+        var result = await HealthCheckHelper.CheckUrlHealthAsync("http://test.local", _httpClient, CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Crashed, result);
+        Assert.Equal(new CheckReport(HealthStatus.Crashed, "The health check URL returned 500 (InternalServerError)."), result);
     }
 
     // [E]RROR: Exception thrown during HTTP request
@@ -82,6 +79,7 @@ public class HealthCheckHelperTests
     public async Task CheckUrlHealthAsync_ReturnsCrashed_OnException()
     {
         // Arrange
+        var error = new HttpRequestException("Connection refused");
         _handlerMock
             .Protected()
             .Setup<Task<HttpResponseMessage>>(
@@ -89,13 +87,13 @@ public class HealthCheckHelperTests
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>()
             )
-            .ThrowsAsync(new HttpRequestException("Timeout"));
+            .ThrowsAsync(error);
 
         // Act
-        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", _httpClient, CancellationToken.None);
+        var result = await HealthCheckHelper.CheckUrlHealthAsync("http://test.local", _httpClient, CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Crashed, result);
+        Assert.Equal(new CheckReport(HealthStatus.Crashed, "The health check URL cannot be reached: Connection refused", error), result);
     }
 
     // [B]OUNDARY: An HTTP timeout also ends with a cancellation, but it is a failed check
@@ -106,10 +104,11 @@ public class HealthCheckHelperTests
         using var httpClient = new HttpClient(new HangingHttpHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
 
         // Act
-        var result = await HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", httpClient, CancellationToken.None);
+        var result = await HealthCheckHelper.CheckUrlHealthAsync("http://test.local", httpClient, CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Crashed, result);
+        Assert.Equal(HealthStatus.Crashed, result.Status);
+        Assert.Contains("Timeout", result.Problem);
     }
 
     // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check
@@ -122,7 +121,7 @@ public class HealthCheckHelperTests
         using var cts = new CancellationTokenSource();
 
         // Act
-        var check = HealthCheckHelper.CheckUrlHealthAsync(_loggerMock.Object, "TestContainer", "http://test.local", httpClient, cts.Token);
+        var check = HealthCheckHelper.CheckUrlHealthAsync("http://test.local", httpClient, cts.Token);
         await handler.WaitForRequestAsync();
         cts.Cancel();
 

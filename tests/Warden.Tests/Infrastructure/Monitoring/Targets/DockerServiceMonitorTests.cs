@@ -115,6 +115,52 @@ public class DockerServiceMonitorTests
         Assert.Equal(expected, result);
     }
 
+    // [E]RROR: During a long outage, the same error must not fill the log with its stack trace
+    [Fact]
+    public async Task CheckHealthAsync_LogsRepeatedErrorOnlyOnce()
+    {
+        // Arrange
+        var logger = new CapturingLogger<DockerServiceMonitor>();
+        var sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, logger, _httpClient, _time);
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TimeoutException("Docker daemon is not reachable"));
+
+        // Act
+        for (var i = 0; i < 10; i++)
+            await sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Equal("Container test-container: Crashed. Docker daemon is not reachable", entry.Message);
+        Assert.IsType<TimeoutException>(entry.Exception);
+    }
+
+    // [E]RROR: Warden may try to start a missing container every minute. The stack trace is only needed once,
+    // because the error itself is also reported by the state machine.
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Operation_LogsStackTraceOnlyOnce(string operation)
+    {
+        // Arrange
+        var logger = new CapturingLogger<DockerServiceMonitor>();
+        var sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, logger, _httpClient, _time);
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TimeoutException("Docker daemon is not reachable"));
+
+        // Act
+        for (var i = 0; i < 10; i++)
+            await Assert.ThrowsAnyAsync<Exception>(() => operation == "start" ? sut.StartAsync(default) : sut.StopAsync(default));
+
+        // Assert
+        var entry = Assert.Single(logger.Entries, e => e.Exception is not null);
+        Assert.Equal(LogLevel.Error, entry.Level);
+        Assert.Equal($"Container test-container: Failed to {operation}", entry.Message);
+    }
+
     public static TheoryData<Exception> DockerErrors => new()
     {
         new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container: test-container"),

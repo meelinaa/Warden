@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using System.ComponentModel;
+using System.Net;
 using System.ServiceProcess;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
@@ -74,6 +75,109 @@ public class WindowsServiceMonitorTests
 
         // Assert
         Assert.Equal(expected, result);
+    }
+
+    // [B]OUNDARY: A stopped fallback is normal, so it causes neither warnings nor an entry for every check
+    [Fact]
+    public async Task CheckHealthAsync_LogsStoppedServiceOnce_WithoutWarning()
+    {
+        // Arrange
+        var logger = new CapturingLogger<WindowsServiceMonitor>();
+        var sut = new WindowsServiceMonitor("TestService", null, logger, _httpClient, _ => _controllerMock.Object, _time);
+        _controllerMock.Setup(c => c.Status).Returns(ServiceControllerStatus.Stopped);
+
+        // Act
+        for (var i = 0; i < 10; i++)
+            await sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal((LogLevel.Information, "Service TestService: Stopped"), (entry.Level, entry.Message));
+    }
+
+    // [R]IGHT: The log shows when a service becomes unhealthy, why, and when it is healthy again
+    [Fact]
+    public async Task CheckHealthAsync_LogsEveryChange()
+    {
+        // Arrange
+        var logger = new CapturingLogger<WindowsServiceMonitor>();
+        var handler = new StaticHttpHandler(HttpStatusCode.OK);
+        using var httpClient = new HttpClient(handler);
+        var sut = new WindowsServiceMonitor("TestService", "http://test.local", logger, httpClient, _ => _controllerMock.Object, _time);
+        _controllerMock.Setup(c => c.Status).Returns(ServiceControllerStatus.Running);
+
+        // Act
+        foreach (var status in new[] { HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.ServiceUnavailable, HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK })
+        {
+            handler.StatusCode = status;
+            await sut.CheckHealthAsync(CancellationToken.None);
+        }
+
+        // Assert
+        Assert.Equal(
+            [
+                "Service TestService: Running",
+                "Service TestService: Crashed. The health check URL returned 503 (ServiceUnavailable).",
+                "Service TestService: Running"
+            ],
+            logger.Entries.Select(e => e.Message));
+    }
+
+    // [E]RROR: An unknown status is a problem, and the log names it
+    [Fact]
+    public async Task CheckHealthAsync_LogsUnknownStatus()
+    {
+        // Arrange
+        var logger = new CapturingLogger<WindowsServiceMonitor>();
+        var sut = new WindowsServiceMonitor("TestService", null, logger, _httpClient, _ => _controllerMock.Object, _time);
+        _controllerMock.Setup(c => c.Status).Returns((ServiceControllerStatus)99);
+
+        // Act
+        await sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal((LogLevel.Warning, "Service TestService: Crashed. Windows reports the unknown status 99."), (entry.Level, entry.Message));
+    }
+
+    // [E]RROR: During a long outage, the same error must not fill the log with its stack trace
+    [Fact]
+    public async Task CheckHealthAsync_LogsRepeatedErrorOnlyOnce()
+    {
+        // Arrange
+        var logger = new CapturingLogger<WindowsServiceMonitor>();
+        var sut = new WindowsServiceMonitor("TestService", null, logger, _httpClient, _ => _controllerMock.Object, _time);
+        _controllerMock.Setup(c => c.Status).Throws(() => new InvalidOperationException("Service TestService was not found."));
+
+        // Act
+        for (var i = 0; i < 10; i++)
+            await sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal((LogLevel.Warning, "Service TestService: Crashed. Service TestService was not found."), (entry.Level, entry.Message));
+        Assert.IsType<InvalidOperationException>(entry.Exception);
+    }
+
+    // [E]RROR: Warden may try to start a disabled service every minute. The stack trace is only needed once,
+    // because the error itself is also reported by the state machine.
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Operation_LogsStackTraceOnlyOnce(string operation)
+    {
+        // Arrange
+        var logger = new CapturingLogger<WindowsServiceMonitor>();
+        var sut = new WindowsServiceMonitor("TestService", null, logger, _httpClient, _ => _controllerMock.Object, _time);
+        _controllerMock.Setup(c => c.Status).Throws(() => new InvalidOperationException("Service TestService was not found."));
+
+        // Act
+        for (var i = 0; i < 10; i++)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => operation == "start" ? sut.StartAsync() : sut.StopAsync());
+
+        // Assert
+        var entry = Assert.Single(logger.Entries, e => e.Exception is not null);
+        Assert.Equal((LogLevel.Error, $"Service TestService: Failed to {operation}"), (entry.Level, entry.Message));
     }
 
     // [E]RROR: Exception returns Crashed

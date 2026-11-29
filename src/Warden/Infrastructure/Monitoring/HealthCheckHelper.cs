@@ -1,32 +1,34 @@
-﻿using Warden.Domain.Monitoring;
+using Warden.Domain.Monitoring;
 
 namespace Warden.Infrastructure.Monitoring;
 
-public class HealthCheckHelper()
+/// <summary>
+/// Checks that are used for several types of targets.
+/// </summary>
+internal static class HealthCheckHelper
 {
-    public static async Task<HealthStatus> CheckUrlHealthAsync(ILogger<IMonitorTarget> logger, string? containerName, string? healthCheckUrl, HttpClient httpClient, CancellationToken ct)
+    /// <summary>
+    /// Checks whether the URL answers successfully. Without a URL, there is nothing to check.
+    /// </summary>
+    public static async Task<CheckReport> CheckUrlHealthAsync(string? healthCheckUrl, HttpClient httpClient, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(healthCheckUrl))
+        if (string.IsNullOrWhiteSpace(healthCheckUrl))
+            return new CheckReport(HealthStatus.Running);
+
+        try
         {
-            try
-            {
-                HttpResponseMessage response = await httpClient.GetAsync(healthCheckUrl, ct);
-                if (!response.IsSuccessStatusCode)
-                {
-                    logger.LogWarning("Service/Container {ContainerName} is running, but HealthCheck URL returned {StatusCode}", containerName, response.StatusCode);
-                    return HealthStatus.Crashed;
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw; // Warden is stopping. Unlike an HTTP timeout, this says nothing about the target.
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Service/Container {ContainerName} is running, but HealthCheck URL request failed", containerName);
-                return HealthStatus.Crashed;
-            }
+            HttpResponseMessage response = await httpClient.GetAsync(healthCheckUrl, ct);
+            return response.IsSuccessStatusCode
+                ? new CheckReport(HealthStatus.Running)
+                : new CheckReport(HealthStatus.Crashed, $"The health check URL returned {(int)response.StatusCode} ({response.StatusCode}).");
         }
-        return HealthStatus.Running;
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // Warden is stopping. Unlike an HTTP timeout, this says nothing about the target.
+        }
+        catch (Exception ex)
+        {
+            return new CheckReport(HealthStatus.Crashed, $"The health check URL cannot be reached: {ex.Message}", ex);
+        }
     }
 }

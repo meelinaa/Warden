@@ -34,9 +34,17 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
     private readonly ILogger<DockerServiceMonitor> _logger = logger;
     private readonly HttpClient _httpClient = httpClient;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TargetLog _log = new(logger, $"Container {containerName}", timeProvider ?? TimeProvider.System);
 
     /// <inheritdoc/>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
+    {
+        CheckReport report = await CheckContainerAsync(ct);
+        _log.WriteCheck(report);
+        return report.Status;
+    }
+
+    private async Task<CheckReport> CheckContainerAsync(CancellationToken ct)
     {
         try
         {
@@ -47,16 +55,15 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
                 case "running":
                     return await CheckRunningContainerAsync(inspect.State.Health?.Status, ct);
                 case "paused":
-                    return HealthStatus.Paused;
+                    return new CheckReport(HealthStatus.Paused);
                 case "created":
                 case "exited":
                 case "removing": // Docker only reports this once the container is no longer running.
-                    return HealthStatus.Stopped;
+                    return new CheckReport(HealthStatus.Stopped);
                 case "restarting": // The container has crashed, and Docker waits before it starts it again.
                 case "dead": // Docker could not remove the container completely. It cannot be started again.
                 default:
-                    _logger.LogWarning("Container {ContainerName} has failed (Docker status: {Status})", _containerName, inspect.State.Status);
-                    return HealthStatus.Crashed;
+                    return new CheckReport(HealthStatus.Crashed, $"Docker reports the status {inspect.State.Status}.");
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -66,25 +73,23 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         catch (Exception ex)
         {
             // For example, the container does not exist or Docker cannot be reached.
-            _logger.LogError(ex, "Error checking health of container {ContainerName}", _containerName);
-            return HealthStatus.Crashed;
+            return new CheckReport(HealthStatus.Crashed, ex.Message, ex);
         }
-    }       
+    }
 
     /// <summary>
     /// Checks a container that is running. If it has its own Docker health check, both that check and the health check URL must succeed.
     /// </summary>
-    private async Task<HealthStatus> CheckRunningContainerAsync(string? dockerHealth, CancellationToken ct)
+    private async Task<CheckReport> CheckRunningContainerAsync(string? dockerHealth, CancellationToken ct)
     {
         switch (dockerHealth)
         {
             case "starting": // Docker does not know yet whether the container is healthy.
-                return HealthStatus.StartPending;
+                return new CheckReport(HealthStatus.StartPending);
             case "unhealthy":
-                _logger.LogWarning("Container {ContainerName} is running, but its Docker health check fails", _containerName);
-                return HealthStatus.Crashed;
+                return new CheckReport(HealthStatus.Crashed, "Its Docker health check fails.");
             default: // The container is healthy or has no Docker health check.
-                return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _containerName, _healthCheckUrl, _httpClient, ct);
+                return await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, ct);
         }
     }
 
@@ -104,7 +109,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error starting container {ContainerName}", _containerName);
+            _log.WriteError("start", ex);
             throw new Exception($"Error starting container {_containerName}: {ex.Message}", ex);
         }
     }
@@ -129,7 +134,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error stopping container {ContainerName}", _containerName);
+            _log.WriteError("stop", ex);
             throw new Exception($"Error stopping container {_containerName}: {ex.Message}", ex);
         }
     }

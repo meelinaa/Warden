@@ -27,6 +27,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     private readonly HttpClient _httpClient = httpClient;
     private readonly Func<string, IServiceControllerWrapper> _controllerFactory = controllerFactory ?? (name => new ServiceControllerWrapper(name));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TargetLog _log = new(logger, $"Service {serviceName}", timeProvider ?? TimeProvider.System);
 
     /// <summary>
     /// Dependent services that were running when this service was stopped. Windows has stopped them as well.
@@ -38,35 +39,28 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     /// </summary>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
+        CheckReport report = await CheckServiceAsync(ct);
+        _log.WriteCheck(report);
+        return report.Status;
+    }
+
+    private async Task<CheckReport> CheckServiceAsync(CancellationToken ct)
+    {
         using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
         try
         {
-            switch (serviceController.Status)
+            ServiceControllerStatus status = serviceController.Status;
+            return status switch
             {
-                case ServiceControllerStatus.Running:
-                    return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _serviceName, _healthCheckUrl, _httpClient, ct);
-                case ServiceControllerStatus.Stopped:
-                    _logger.LogWarning("Service {ServiceName} is Stopped", _serviceName);
-                    return HealthStatus.Stopped;
-                case ServiceControllerStatus.Paused:
-                    _logger.LogInformation("Service {ServiceName} is Paused", _serviceName);
-                    return HealthStatus.Paused;
-                case ServiceControllerStatus.StartPending:
-                    _logger.LogInformation("Service {ServiceName} is Starting", _serviceName);
-                    return HealthStatus.StartPending;
-                case ServiceControllerStatus.StopPending:
-                    _logger.LogInformation("Service {ServiceName} is Stopping", _serviceName);
-                    return HealthStatus.StopPending;
-                case ServiceControllerStatus.PausePending:
-                    _logger.LogInformation("Service {ServiceName} is Pausing", _serviceName);
-                    return HealthStatus.PausePending;
-                case ServiceControllerStatus.ContinuePending:
-                    _logger.LogInformation("Service {ServiceName} is Continuing", _serviceName);
-                    return HealthStatus.ContinuePending;
-                default:
-                    _logger.LogWarning("Service {ServiceName} has an unknown status: {Status}", _serviceName, serviceController.Status);
-                    return HealthStatus.Crashed;
-            }
+                ServiceControllerStatus.Running => await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, ct),
+                ServiceControllerStatus.Stopped => new CheckReport(HealthStatus.Stopped),
+                ServiceControllerStatus.Paused => new CheckReport(HealthStatus.Paused),
+                ServiceControllerStatus.StartPending => new CheckReport(HealthStatus.StartPending),
+                ServiceControllerStatus.StopPending => new CheckReport(HealthStatus.StopPending),
+                ServiceControllerStatus.PausePending => new CheckReport(HealthStatus.PausePending),
+                ServiceControllerStatus.ContinuePending => new CheckReport(HealthStatus.ContinuePending),
+                _ => new CheckReport(HealthStatus.Crashed, $"Windows reports the unknown status {status}.")
+            };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -74,8 +68,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "An error occurred while checking health for {ServiceName}", _serviceName);
-            return HealthStatus.Crashed;
+            return new CheckReport(HealthStatus.Crashed, ex.Message, ex);
         }
     }
 
@@ -112,7 +105,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "An error occurred while starting the service {ServiceName}.", _serviceName);
+            _log.WriteError("start", ex);
             ThrowWithReasonIfKnown(ex);
             throw;
         }
@@ -149,7 +142,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "An error occurred while stopping the service {ServiceName}.", _serviceName);
+            _log.WriteError("stop", ex);
             ThrowWithReasonIfKnown(ex);
             throw;
         }

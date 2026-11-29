@@ -6,34 +6,19 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// A monitor that pings a URL via HTTP GET to check its availability.
 /// Does not contain logic for starting or stopping local services.
 /// </summary>
-public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> logger, HttpClient httpClient) : IMonitorTarget
+public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> logger, HttpClient httpClient, TimeProvider? timeProvider = null) : IMonitorTarget
 {
+    private readonly TargetLog _log = new(logger, RemoveSecrets(healthCheckUrl), timeProvider ?? TimeProvider.System);
+
     /// <inheritdoc/>
     public bool IsObserveOnly => true;
 
     /// <inheritdoc/>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
-        try
-        {
-            HttpResponseMessage response = await httpClient.GetAsync(healthCheckUrl, ct);
-            if (response.IsSuccessStatusCode)
-            {
-                return HealthStatus.Running;
-            }
-
-            logger.LogWarning("HTTP ping to {Url} failed with status code: {StatusCode}", healthCheckUrl, response.StatusCode);
-            return HealthStatus.Crashed;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw; // Warden is stopping. Unlike an HTTP timeout, this says nothing about the target.
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "HTTP ping to {Url} failed due to an exception", healthCheckUrl);
-            return HealthStatus.Crashed;
-        }
+        CheckReport report = await HealthCheckHelper.CheckUrlHealthAsync(healthCheckUrl, httpClient, ct);
+        _log.WriteCheck(report);
+        return report.Status;
     }
 
     /// <summary>
@@ -51,4 +36,10 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
     {
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Removes everything from the URL that may be secret and must not be logged: a user name, a password and parameters.
+    /// </summary>
+    private static string RemoveSecrets(string url)
+        => new Uri(url).GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
 }
