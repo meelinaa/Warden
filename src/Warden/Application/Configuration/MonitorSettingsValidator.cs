@@ -46,6 +46,14 @@ public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<Monitor
 
         if (!IsEmailAddress(smtp.ToEmail))
             yield return $"Smtp: ToEmail '{smtp.ToEmail}' is not a valid email address.";
+
+        if (!Enum.IsDefined(smtp.Security))
+            yield return $"Smtp: Security '{smtp.Security}' is unknown. Valid values: {string.Join(", ", Enum.GetNames<SmtpSecurity>())}.";
+
+        if (string.IsNullOrEmpty(smtp.Username) != string.IsNullOrEmpty(smtp.Password))
+            yield return "Smtp: Username and Password must either both be set or both be empty.";
+        else if (!string.IsNullOrEmpty(smtp.Password) && smtp.Security == SmtpSecurity.None)
+            yield return "Smtp: With Security 'None', the password would be sent without encryption. Use StartTls or SslOnConnect.";
     }
 
     private static IEnumerable<string> CheckPair(MonitorPairConfig pair, int index, bool isWindows)

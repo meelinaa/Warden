@@ -106,6 +106,36 @@ public class MonitorSettingsValidatorTests
         Assert.Equal([expectedError], errors);
     }
 
+    // [R]IGHT: A login is possible with every encryption
+    [Theory]
+    [InlineData(SmtpSecurity.Auto)]
+    [InlineData(SmtpSecurity.StartTls)]
+    [InlineData(SmtpSecurity.SslOnConnect)]
+    public void Validate_AcceptsLogin_WithEncryption(SmtpSecurity security)
+    {
+        // Arrange
+        var settings = new MonitorSettings { Smtp = new SmtpSettings { Security = security, Username = "warden", Password = "secret" } };
+
+        // Act & Assert
+        Assert.Empty(Validate(settings));
+    }
+
+    // [E]RROR: An incomplete login or a password without encryption is only noticed during an outage, so Warden does not start
+    [Theory]
+    [InlineData(SmtpSecurity.StartTls, "warden", "", "Smtp: Username and Password must either both be set or both be empty.")]
+    [InlineData(SmtpSecurity.StartTls, null, "secret", "Smtp: Username and Password must either both be set or both be empty.")]
+    [InlineData(SmtpSecurity.None, "warden", "secret",
+        "Smtp: With Security 'None', the password would be sent without encryption. Use StartTls or SslOnConnect.")]
+    [InlineData((SmtpSecurity)4, null, null, "Smtp: Security '4' is unknown. Valid values: Auto, StartTls, SslOnConnect, None.")]
+    public void Validate_ReportsMistakeInSmtpSecurity(SmtpSecurity security, string? username, string? password, string expectedError)
+    {
+        // Arrange
+        var settings = new MonitorSettings { Smtp = new SmtpSettings { Security = security, Username = username, Password = password } };
+
+        // Act & Assert
+        Assert.Equal([expectedError], Validate(settings));
+    }
+
     // [E]RROR: Only the exact type names are valid, not similar ones or numbers. Missing types are reported as well.
     [Theory]
     [InlineData("NotDockerAtAll")]

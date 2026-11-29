@@ -38,7 +38,8 @@ Warden is driven by `appsettings.json`:
     "Host": "localhost",
     "Port": 1025,
     "FromEmail": "warden@local",
-    "ToEmail": "admin@local"
+    "ToEmail": "admin@local",
+    "Security": "Auto"
   },
   "MonitorPairs": [
     {
@@ -91,6 +92,13 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 |-------------------------|---------|---------|
 | `AlertCooldownMinutes` | `10` | Protects against a flood of emails. During this time, the first three alerts of the same kind are sent at once for each pair. Further ones are sent together in one email after this time ("REPEATED ALERTS"). Other alerts are still sent at once. With `0`, every alert is sent at once. The log always contains all alerts right away. |
 
+| Setting (`Smtp`) | Default | Meaning |
+|------------------|---------|---------|
+| `Host`, `Port` | `localhost`, `1025` | Address of the mail server |
+| `FromEmail`, `ToEmail` | `warden@local`, `admin@local` | Sender and recipient of all emails |
+| `Security` | `Auto` | Encryption: `StartTls` (usually port `587`) or `SslOnConnect` (usually port `465`). Both never send anything without encryption. `Auto` only encrypts if the server supports it, and always on port `465`. `None` never encrypts. |
+| `Username`, `Password` | – | Login, if the mail server requires it (see [Email with Encryption and Login](#-email-with-encryption-and-login)) |
+
 | Setting (per pair) | Default | Meaning |
 |--------------------|---------|---------|
 | `HealthCheckIntervalSeconds` | `5` | Pause between two checks in seconds (at least `1`) |
@@ -134,6 +142,41 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 > ⚠️ **Both services run at the same time during a recovery.** If that is not possible, for example because both use the same port or would process the same data twice, set `AutomaticRecovery` to `false`. Warden then never starts the main service. To switch back by hand, stop Warden, stop the fallback, start the main service, and then start Warden again. If both services can run at the same time, it is enough to start the main service. Warden notices this and stops the fallback.
 
 > ⚠️ **Maintenance:** Stop Warden before you stop a main service on purpose. Otherwise, Warden starts the fallback, and with automatic recovery also the main service.
+
+---
+
+## ✉️ Email with Encryption and Login
+
+The default settings are made for a local test server. For a real mail server, use `StartTls` or `SslOnConnect`. With `Auto`, an attacker in the network could prevent the encryption. `Auto` is therefore only suitable for a server on the same computer or in a trusted network.
+
+- **Certificate:** The computer must trust the certificate of the mail server, and it must be possible to check whether it has been revoked. If your company has its own certificate authority, install its root certificate. Otherwise, Warden sends nothing, and the log names the reason.
+- **Password:** Warden never sends it without encryption, not even with `Auto`. Servers that only accept OAuth are not supported.
+- **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
+
+**The password must not be in `appsettings.json`,** because that file is in the repository. Use one of these places instead:
+
+- **Windows service:** Create the file `appsettings.Production.json` next to `Warden.exe`. It is loaded in addition to `appsettings.json`:
+
+  ```json
+  {
+    "MonitorSettings": {
+      "Smtp": {
+        "Username": "warden",
+        "Password": "<password>"
+      }
+    }
+  }
+  ```
+
+  Then make sure that only administrators and the service can read it (run as Administrator). If the service uses a different account than `LocalSystem`, this account needs read access as well.
+
+  ```powershell
+  icacls C:\Deploy\Warden\appsettings.Production.json /inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:R"
+  ```
+
+  Do not use environment variables for a Windows service. They are saved in the registry, where every user of the computer can read them.
+- **Linux:** Use the environment variable `MonitorSettings__Smtp__Password`, for example from a protected `EnvironmentFile` of systemd.
+- **Development:** `dotnet user-secrets set "MonitorSettings:Smtp:Password" "<password>" --project src/Warden`
 
 ---
 
@@ -268,7 +311,8 @@ Example response:
 
 - Confirm MailHog is running: `docker ps` – look for `warden-mailhog`
 - Open [http://localhost:8025](http://localhost:8025) to see captured messages
-- For production SMTP, check firewall rules on port 25/587/465
+- For production SMTP, check firewall rules on port 25/587/465 and the settings for [encryption and login](#-email-with-encryption-and-login)
+- If the log contains `SslHandshakeException`, the computer does not trust the certificate of the mail server, or `Security` does not match the port
 - Check Warden logs for `"Background email send failed"` – this means all 3 Polly retries failed
 
 ### State machine stuck in FallbackActive
@@ -314,7 +358,7 @@ Example response:
 **MailKit over `System.Net.Mail.SmtpClient`**
 - `SmtpClient` has been officially marked `[Obsolete]` since .NET 5 (Microsoft recommends MailKit)
 - `SmtpClient` has no true async support (internally uses `Task.Factory.FromAsync`)
-- `SecureSocketOptions.None` in MailKit allows local MailHog development without any TLS configuration
+- It supports modern encryption (`StartTls`, `SslOnConnect`). With `Auto`, a local MailHog still works without any TLS configuration.
 
 **Domain events over direct dependency**
 - `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises `OnMainServiceCrashedAsync`

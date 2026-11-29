@@ -29,6 +29,29 @@ public class ConfigurationTests
         Assert.Null(result.FailureMessage);
     }
 
+    // [R]IGHT: The password must not be in appsettings.json, so it can come from somewhere else, for example an environment variable.
+    // The delivered configuration contains no login.
+    [Fact]
+    public void SmtpLogin_ComesFromOtherConfigurationSource()
+    {
+        // Arrange
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["MonitorSettings:Smtp:Username"] = "warden",
+                ["MonitorSettings:Smtp:Password"] = "secret"
+            })));
+
+        // Act
+        var defaultSmtp = baseFactory.Services.GetRequiredService<IOptions<MonitorSettings>>().Value.Smtp;
+        var smtp = factory.Services.GetRequiredService<IOptions<MonitorSettings>>().Value.Smtp;
+
+        // Assert
+        Assert.Equal((null, null, SmtpSecurity.Auto), (defaultSmtp.Username, defaultSmtp.Password, defaultSmtp.Security));
+        Assert.Equal(("warden", "secret"), (smtp.Username, smtp.Password));
+    }
+
     // [E]RROR: The settings are checked at the start, not only when they are used
     [Fact]
     public void Host_DoesNotStart_WhenSettingsAreInvalid()
@@ -51,6 +74,7 @@ public class ConfigurationTests
     [InlineData("MonitorSettings:MonitorPairs:0:AutomaticRecvery", "false", "'AutomaticRecvery'")]
     [InlineData("MonitorSettings:MonitorPairs:0:HealthCheckIntervalSeconds", "5s", "'5s'")]
     [InlineData("MonitorSettings:MonitorPairs:0:AutomaticRecovery", "no", "'no'")]
+    [InlineData("MonitorSettings:Smtp:Security", "Ssl", "'Ssl'")]
     public void Host_DoesNotStart_WhenSettingCannotBeRead(string key, string value, string expectedText)
     {
         // Arrange

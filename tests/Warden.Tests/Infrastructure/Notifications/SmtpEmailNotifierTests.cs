@@ -3,6 +3,7 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using MimeKit;
 using Moq;
 using Warden.Application.Configuration;
@@ -47,7 +48,7 @@ public class SmtpEmailNotifierTests
     }
 
     private void VerifyConnectionAttempts(int times)
-        => _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, SecureSocketOptions.None, It.IsAny<CancellationToken>()), Times.Exactly(times));
+        => _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, SecureSocketOptions.Auto, It.IsAny<CancellationToken>()), Times.Exactly(times));
 
     // [R]IGHT: Happy path sends email correctly
     [Fact]
@@ -68,6 +69,92 @@ public class SmtpEmailNotifierTests
         Assert.Equal("\"Warden Monitor\" <from@test.com>", message.From.ToString());
         Assert.Equal("\"Admin\" <to@test.com>", message.To.ToString());
         Assert.Equal("Body", message.TextBody);
+
+        // Without a user name, there is no login.
+        _clientMock.Verify(c => c.AuthenticateAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // [R]IGHT: The setting decides about the encryption
+    [Theory]
+    [InlineData(SmtpSecurity.Auto, SecureSocketOptions.Auto)]
+    [InlineData(SmtpSecurity.StartTls, SecureSocketOptions.StartTls)]
+    [InlineData(SmtpSecurity.SslOnConnect, SecureSocketOptions.SslOnConnect)]
+    [InlineData(SmtpSecurity.None, SecureSocketOptions.None)]
+    public async Task SendAlertAsync_UsesConfiguredEncryption(SmtpSecurity security, SecureSocketOptions expected)
+    {
+        // Arrange
+        _settings.Smtp.Security = security;
+        var sut = CreateNotifier();
+
+        // Act
+        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+
+        // Assert
+        _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, expected, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [E]RROR: Too many failed logins could lock the account, so a wrong password is not tried again at once
+    [Fact]
+    public async Task SendAlertAsync_DoesNotRetry_WhenLoginFails()
+    {
+        // Arrange
+        (_settings.Smtp.Username, _settings.Smtp.Password) = ("warden", "wrong");
+        _clientMock.Setup(c => c.IsEncrypted).Returns(true);
+        _clientMock.Setup(c => c.AuthenticateAsync("warden", "wrong", It.IsAny<CancellationToken>()))
+                   .ThrowsAsync(new AuthenticationException("535: wrong password"));
+        var sut = CreateNotifier();
+
+        // Act
+        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+
+        // Assert
+        VerifyConnectionAttempts(1);
+        Assert.Empty(_sentMessages);
+        Assert.IsType<AuthenticationException>(Assert.Single(_logger.Entries).Exception);
+    }
+
+    // [E]RROR: The server has already accepted the email. If only the end of the connection fails, the email must not be sent again.
+    [Fact]
+    public async Task SendAlertAsync_SendsEmailOnlyOnce_WhenDisconnectFails()
+    {
+        // Arrange
+        _clientMock.Setup(c => c.DisconnectAsync(It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                   .ThrowsAsync(new IOException("Connection closed"));
+        var sut = CreateNotifier();
+
+        // Act
+        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+
+        // Assert
+        Assert.Single(_sentMessages);
+        Assert.DoesNotContain(_logger.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    // [B]OUNDARY: A mail server that does not answer must not block all further alerts. Each attempt may take one minute.
+    [Fact]
+    public async Task SendAlertAsync_LimitsTimeOfEachAttempt()
+    {
+        // Arrange: No attempt to connect ever gets an answer
+        SynchronizationContext.SetSynchronizationContext(null);
+        var time = new FakeTimeProvider();
+        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SecureSocketOptions>(), It.IsAny<CancellationToken>()))
+                   .Returns((string _, int _, SecureSocketOptions _, CancellationToken ct) =>
+                   {
+                       var connection = new TaskCompletionSource();
+                       ct.Register(() => connection.SetCanceled(ct));
+                       return connection.Task;
+                   });
+        var sut = new SmtpEmailNotifier(Options.Create(_settings), _logger, () => _clientMock.Object, _ => TimeSpan.Zero, time);
+
+        // Act & Assert
+        var sending = sut.SendAlertAsync("TestPair", "Subject", "Body");
+        time.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
+        VerifyConnectionAttempts(1);
+
+        time.Advance(TimeSpan.FromTicks(1));
+        await Wait.UntilAsync(() => _clientMock.Invocations.Count(i => i.Method.Name == nameof(ISmtpClient.ConnectAsync)) == 2);
+        Assert.False(sending.IsCompleted);
+        Assert.Equal("The mail server did not accept the email within 60 seconds.", Assert.Single(_logger.Entries).Exception?.Message);
     }
 
     // [B]OUNDARY: After a short problem, even the last of the three retries is enough
