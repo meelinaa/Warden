@@ -1,0 +1,54 @@
+# Rules for all editors. The CI checks them with "dotnet format".
+root = true
+
+[*]
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{json,yml,yaml,csproj,props,slnx,runsettings}]
+indent_size = 2
+
+# Two spaces at the end of a line are a line break.
+[*.md]
+trim_trailing_whitespace = false
+
+[*.cs]
+# Remove usings that are not needed.
+dotnet_diagnostic.IDE0005.severity = warning
+
+csharp_style_namespace_declarations = file_scoped:warning
+
+# The app uses explicit types. Only if the type is already on the right side, for example with "new", both are fine.
+csharp_style_var_for_built_in_types = false:warning
+csharp_style_var_elsewhere = false:warning
+
+# Private fields start with an underscore. This does not apply to constants and static fields.
+dotnet_naming_rule.private_fields.symbols = private_fields
+dotnet_naming_rule.private_fields.style = underscore
+dotnet_naming_rule.private_fields.severity = warning
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+dotnet_naming_style.underscore.capitalization = camel_case
+dotnet_naming_style.underscore.required_prefix = _
+
+dotnet_naming_rule.private_static_fields.symbols = private_static_fields
+dotnet_naming_rule.private_static_fields.style = pascal_case
+dotnet_naming_rule.private_static_fields.severity = warning
+dotnet_naming_symbols.private_static_fields.applicable_kinds = field
+dotnet_naming_symbols.private_static_fields.applicable_accessibilities = private
+dotnet_naming_symbols.private_static_fields.required_modifiers = static
+
+dotnet_naming_rule.constants.symbols = constants
+dotnet_naming_rule.constants.style = pascal_case
+dotnet_naming_rule.constants.severity = warning
+dotnet_naming_symbols.constants.applicable_kinds = field
+dotnet_naming_symbols.constants.required_modifiers = const
+dotnet_naming_style.pascal_case.capitalization = pascal_case
+
+# The tests use var.
+[tests/**.cs]
+csharp_style_var_for_built_in_types = true:warning
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_var_elsewhere = true:warning

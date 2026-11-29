@@ -86,7 +86,7 @@ public class PairStateMachineTests
         await _sut.FireAsync(PairTrigger.Initialized); // Go to Healthy
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
 
-        bool crashEventFired = false;
+        var crashEventFired = false;
         _sut.OnMainServiceCrashedAsync += (sender, msg) => { crashEventFired = true; return Task.CompletedTask; };
 
         // Act
@@ -111,7 +111,7 @@ public class PairStateMachineTests
         // Setup: Main reports Running to trigger transition to Recovering
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
 
-        bool recoverEventFired = false;
+        var recoverEventFired = false;
         _sut.OnMainServiceRecoveredAsync += (sender, msg) => { recoverEventFired = true; return Task.CompletedTask; };
 
         // Act 1: First tick, should go to Recovering
@@ -456,7 +456,7 @@ public class PairStateMachineTests
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
         _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("Docker timeout"));
 
-        bool errorEventFired = false;
+        var errorEventFired = false;
         _sut.OnOperationFailedAsync += (sender, msg) => { errorEventFired = true; return Task.CompletedTask; };
 
         // Act
