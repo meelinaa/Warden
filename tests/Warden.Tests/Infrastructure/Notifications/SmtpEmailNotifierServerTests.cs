@@ -19,8 +19,9 @@ public class SmtpEmailNotifierServerTests
     /// Sends an alert and returns everything that the server has received, and the error if the alert could not be sent.
     /// </summary>
     /// <param name="trustsCertificate">True if the client accepts the certificate of the test server, as if it were valid.</param>
+    /// <param name="onlyCheck">True to check the connection instead of sending an alert.</param>
     private async Task<(string[] Received, Exception? Error)> SendAlertAsync(FakeSmtpServer server, SmtpSecurity security, string? username = null, string? password = null,
-        bool trustsCertificate = false)
+        bool trustsCertificate = false, bool onlyCheck = false)
     {
         var settings = new MonitorSettings
         {
@@ -32,8 +33,39 @@ public class SmtpEmailNotifierServerTests
         };
         var sut = new SmtpEmailNotifier(Options.Create(settings), _logger, createClient, _ => TimeSpan.Zero);
 
-        var error = await Record.ExceptionAsync(() => sut.SendAlertAsync("TestPair", "Subject", "Body").WaitAsync(TimeSpan.FromSeconds(10)));
+        Task RunAsync() => onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
+        var error = await Record.ExceptionAsync(() => RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
         return ([.. server.Received], error);
+    }
+
+    // [R]IGHT: The check really encrypts the connection and logs in, but sends no email
+    [Fact]
+    public async Task CheckConnectionAsync_LogsInEncrypted_WithoutEmail()
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer();
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.StartTls, "warden", "secret", trustsCertificate: true, onlyCheck: true);
+
+        // Assert
+        Assert.Null(error);
+        Assert.Equal(["EHLO", "STARTTLS", "TLS: EHLO", "TLS: LOGIN warden secret"], received);
+    }
+
+    // [E]RROR: The check finds a certificate that is not trusted, and the password is not sent
+    [Fact]
+    public async Task CheckConnectionAsync_Throws_WhenCertificateIsNotTrusted()
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer();
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.StartTls, "warden", "secret", onlyCheck: true);
+
+        // Assert
+        Assert.IsType<SslHandshakeException>(error);
+        Assert.DoesNotContain(received, entry => entry.Contains("LOGIN"));
     }
 
     // [R]IGHT: The password and the email are only sent after the connection has been encrypted

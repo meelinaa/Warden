@@ -43,14 +43,15 @@ public class SmtpEmailNotifier : IEmailNotifier
 
         // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
         // A failed login is not repeated, because too many of them could lock the account. A rejected email would be rejected again.
+        // A check is only cancelled when Warden is stopped.
         _retryPolicy = Policy
-            .Handle<Exception>(ex => ex is not AuthenticationException and not EmailRejectedException)
+            .Handle<Exception>(ex => ex is not (AuthenticationException or EmailRejectedException or OperationCanceledException))
             .WaitAndRetryAsync(
                 retryCount: 3,
                 sleepDurationProvider: retryPause ?? GetRetryPause,
                 onRetry: (exception, timeSpan, retryCount, context) =>
                 {
-                    _logger.LogWarning("Email send failed. Retrying ({RetryCount}/3) in {Delay}s. Reason: {Error}",
+                    _logger.LogWarning("The mail server cannot be used. Retrying ({RetryCount}/3) in {Delay}s. Reason: {Error}",
                         retryCount, timeSpan.TotalSeconds, exception.Message);
                 });
     }
@@ -78,17 +79,27 @@ public class SmtpEmailNotifier : IEmailNotifier
                 Text = message
             };
 
-            await SendAsync(email, smtpConfig);
+            await UseServerAsync((client, ct) => client.SendAsync(email, ct));
             _logger.LogInformation("Email alert sent successfully for pair {PairName}", pairName);
         });
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Retries automatically on failure, like <see cref="SendAlertAsync"/>.</remarks>
+    public Task CheckConnectionAsync(CancellationToken ct)
+        => _retryPolicy.ExecuteAsync(token => UseServerAsync((_, _) => Task.CompletedTask, token), ct);
+
+    /// <summary>
+    /// Connects to the mail server, logs in if this is configured, and then performs the action.
+    /// </summary>
     /// <exception cref="TimeoutException">The attempt took too long.</exception>
     /// <exception cref="EmailRejectedException">The mail server does not accept the content of the email.</exception>
-    private async Task SendAsync(MimeMessage email, SmtpSettings smtpConfig)
+    private async Task UseServerAsync(Func<ISmtpClient, CancellationToken, Task> action, CancellationToken ct = default)
     {
+        SmtpSettings smtpConfig = _options.Value.Smtp;
         using ISmtpClient client = _clientFactory();
-        using CancellationTokenSource timeout = new(AttemptTimeout, _timeProvider);
+        using CancellationTokenSource timeLimit = new(AttemptTimeout, _timeProvider);
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(timeLimit.Token, ct);
         client.CheckCertificateRevocation = smtpConfig.CheckCertificateRevocation;
 
         try
@@ -103,11 +114,11 @@ public class SmtpEmailNotifier : IEmailNotifier
                 await client.AuthenticateAsync(smtpConfig.Username, smtpConfig.Password, timeout.Token);
             }
 
-            await client.SendAsync(email, timeout.Token);
+            await action(client, timeout.Token);
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeLimit.IsCancellationRequested)
         {
-            throw new TimeoutException($"The mail server did not accept the email within {AttemptTimeout.TotalSeconds} seconds.");
+            throw new TimeoutException($"The mail server did not finish within {AttemptTimeout.TotalSeconds} seconds.");
         }
         catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode >= 500)
         {
@@ -121,7 +132,7 @@ public class SmtpEmailNotifier : IEmailNotifier
         }
         catch (Exception ex)
         {
-            // The server has already accepted the email. An error here must not lead to a retry, which would send it again.
+            // The server may already have accepted an email. An error here must not lead to a retry, which would send it again.
             _logger.LogDebug(ex, "The connection to the mail server was not closed correctly");
         }
     }

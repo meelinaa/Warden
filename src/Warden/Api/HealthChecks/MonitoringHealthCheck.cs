@@ -32,14 +32,17 @@ public class MonitoringHealthCheck(PairManager pairManager, IOptions<MonitorSett
     }
 
     /// <summary>
-    /// Writes the answer as JSON. Without this, it would not contain the problem.
+    /// Writes the answer as JSON. Without this, it would not contain the problems.
     /// </summary>
     public static Task WriteResponseAsync(HttpContext context, HealthReport report)
-        => context.Response.WriteAsJsonAsync(new
+    {
+        string problems = string.Join(" ", report.Entries.Values.Select(entry => entry.Description).OfType<string>());
+        return context.Response.WriteAsJsonAsync(new
         {
             Status = report.Status.ToString(),
-            Problem = report.Entries.Values.Select(entry => entry.Description).FirstOrDefault()
+            Problem = problems != "" ? problems : null
         });
+    }
 
     private string? FindProblem(MonitorPairConfig pair)
     {

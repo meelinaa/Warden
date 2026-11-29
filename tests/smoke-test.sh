@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes Warden like in production, starts it and checks that it really monitors something.
 # The only pair checks Warden itself, so this test neither starts nor stops anything else.
+# There is no mail server, so Warden also has to report this.
 # It works on Windows (Git Bash) and Linux.
 #
 # Usage: bash tests/smoke-test.sh [port]
@@ -33,7 +34,7 @@ dotnet publish "$repository/src/Warden/Warden.csproj" -c Release --use-current-r
 cat > "$folder/app/appsettings.json" << EOF
 {
   "MonitorSettings": {
-    "Smtp": { "Host": "localhost", "Port": 1025, "FromEmail": "warden@localhost", "ToEmail": "admin@localhost" },
+    "Smtp": { "Host": "127.0.0.1", "Port": 9, "FromEmail": "warden@localhost", "ToEmail": "admin@localhost" },
     "MonitorPairs": [
       {
         "Name": "Warden",
@@ -51,16 +52,21 @@ EOF
 ASPNETCORE_URLS="$url" "$folder/app/Warden" > "$folder/output.log" 2>&1 &
 process=$!
 
-pairs=""
-for _ in $(seq 60); do
-    kill -0 "$process" 2> /dev/null || fail "Warden has ended."
-    pairs=$(curl -s --max-time 5 "$url/api/v1/pairs" || true)
-    [[ "$pairs" == *'"state":"Healthy"'* ]] && break
-    sleep 1
-done
-[[ "$pairs" == *'"pairName":"Warden","state":"Healthy"'* ]] || fail "The pair is not healthy after 60 seconds: $pairs"
+# Waits until an answer of Warden contains the expected text. Usage: wait_for <path> <text>
+wait_for() {
+    local answer=""
+    for _ in $(seq 60); do
+        kill -0 "$process" 2> /dev/null || fail "Warden has ended."
+        answer=$(curl -s --max-time 5 -w ' %{http_code}' "$url$1" || true)
+        if [[ "$answer" == *"$2"* ]]; then
+            echo "OK: $1 = $answer"
+            return
+        fi
+        sleep 1
+    done
+    fail "$1 does not contain '$2' after 60 seconds: $answer"
+}
 
-health=$(curl -s --max-time 5 -w ' %{http_code}' "$url/health")
-[[ "$health" == '{"status":"Healthy"'*' 200' ]] || fail "/health does not report Healthy: $health"
-
-echo "OK: The published Warden starts, monitors its pair and reports: $health"
+wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'
+wait_for /health/ready '{"status":"Healthy","problem":null} 200'
+wait_for /health '{"status":"Degraded","problem":"No emails can be sent: '

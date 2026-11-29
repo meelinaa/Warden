@@ -180,8 +180,11 @@ public class SmtpEmailNotifierTests
     }
 
     // [B]OUNDARY: A mail server that does not answer must not block all further alerts. Each attempt may take one minute.
-    [Fact]
-    public async Task SendAlertAsync_LimitsTimeOfEachAttempt()
+    // This also applies if only the connection is checked.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EachAttempt_HasTimeLimit(bool onlyCheck)
     {
         // Arrange: No attempt to connect ever gets an answer
         SynchronizationContext.SetSynchronizationContext(null);
@@ -196,14 +199,14 @@ public class SmtpEmailNotifierTests
         var sut = new SmtpEmailNotifier(Options.Create(_settings), _logger, () => _clientMock.Object, _ => TimeSpan.Zero, time);
 
         // Act & Assert
-        var sending = sut.SendAlertAsync("TestPair", "Subject", "Body");
+        var sending = onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
         time.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
         VerifyConnectionAttempts(1);
 
         time.Advance(TimeSpan.FromTicks(1));
         await Wait.UntilAsync(() => _clientMock.Invocations.Count(i => i.Method.Name == nameof(ISmtpClient.ConnectAsync)) == 2);
         Assert.False(sending.IsCompleted);
-        Assert.EndsWith("Reason: The mail server did not accept the email within 60 seconds.", Assert.Single(_logger.Entries).Message);
+        Assert.EndsWith("Reason: The mail server did not finish within 60 seconds.", Assert.Single(_logger.Entries).Message);
     }
 
     // [B]OUNDARY: After a short problem, even the last of the three retries is enough
@@ -240,12 +243,81 @@ public class SmtpEmailNotifierTests
         // The log contains one entry for each retry, but no stack traces. Otherwise, a long outage would fill it.
         Assert.Equal(
             [
-                "Email send failed. Retrying (1/3) in 0s. Reason: Network error",
-                "Email send failed. Retrying (2/3) in 0s. Reason: Network error",
-                "Email send failed. Retrying (3/3) in 0s. Reason: Network error"
+                "The mail server cannot be used. Retrying (1/3) in 0s. Reason: Network error",
+                "The mail server cannot be used. Retrying (2/3) in 0s. Reason: Network error",
+                "The mail server cannot be used. Retrying (3/3) in 0s. Reason: Network error"
             ],
             _logger.Entries.Select(e => e.Message));
         Assert.All(_logger.Entries, e => Assert.Null(e.Exception));
+    }
+
+    // [R]IGHT: The check does everything that is needed for an email, but sends none
+    [Fact]
+    public async Task CheckConnectionAsync_ConnectsAndLogsIn_WithoutEmail()
+    {
+        // Arrange
+        (_settings.Smtp.Username, _settings.Smtp.Password) = ("warden", "secret");
+        _clientMock.Setup(c => c.IsEncrypted).Returns(true);
+        var sut = CreateNotifier();
+
+        // Act
+        await sut.CheckConnectionAsync(CancellationToken.None);
+
+        // Assert
+        VerifyConnectionAttempts(1);
+        _clientMock.Verify(c => c.AuthenticateAsync("warden", "secret", It.IsAny<CancellationToken>()), Times.Once);
+        _clientMock.Verify(c => c.DisconnectAsync(true, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(_sentMessages);
+        Assert.Empty(_logger.Entries);
+    }
+
+    // [E]RROR: Like an email, the check is repeated after a short problem. The caller gets the last error.
+    [Fact]
+    public async Task CheckConnectionAsync_Throws_AfterThreeRetries()
+    {
+        // Arrange
+        FailToConnect(100);
+        var sut = CreateNotifier();
+
+        // Act & Assert
+        await Assert.ThrowsAsync<IOException>(() => sut.CheckConnectionAsync(CancellationToken.None));
+        VerifyConnectionAttempts(4);
+    }
+
+    // [B]OUNDARY: A failed login is not repeated, because too many of them could lock the account
+    [Fact]
+    public async Task CheckConnectionAsync_DoesNotRetry_WhenLoginFails()
+    {
+        // Arrange
+        (_settings.Smtp.Username, _settings.Smtp.Password) = ("warden", "wrong");
+        _clientMock.Setup(c => c.IsEncrypted).Returns(true);
+        _clientMock.Setup(c => c.AuthenticateAsync("warden", "wrong", It.IsAny<CancellationToken>()))
+                   .ThrowsAsync(new AuthenticationException("535: wrong password"));
+        var sut = CreateNotifier();
+
+        // Act & Assert
+        await Assert.ThrowsAsync<AuthenticationException>(() => sut.CheckConnectionAsync(CancellationToken.None));
+        VerifyConnectionAttempts(1);
+    }
+
+    // [I]NVERSE: When Warden is stopped, a running check ends at once. It is neither repeated nor logged.
+    [Fact]
+    public async Task CheckConnectionAsync_EndsAtOnce_WhenCancelled()
+    {
+        // Arrange: The mail server never answers
+        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SecureSocketOptions>(), It.IsAny<CancellationToken>()))
+                   .Returns((string _, int _, SecureSocketOptions _, CancellationToken ct) => Task.Delay(Timeout.Infinite, ct));
+        using var cts = new CancellationTokenSource();
+        var sut = CreateNotifier();
+
+        // Act
+        var check = sut.CheckConnectionAsync(cts.Token);
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(5)));
+        VerifyConnectionAttempts(1);
+        Assert.Empty(_logger.Entries);
     }
 
     // [R]IGHT: The pauses become longer, so a short problem has enough time to pass

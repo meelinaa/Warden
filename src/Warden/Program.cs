@@ -33,7 +33,9 @@ builder.Services.AddOptions<MonitorSettings>()
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
-builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
+builder.Services.AddSingleton<SmtpEmailNotifier>();
+builder.Services.AddSingleton(services => new EmailStatus(services.GetRequiredService<SmtpEmailNotifier>()));
+builder.Services.AddSingleton<IEmailNotifier>(services => services.GetRequiredService<EmailStatus>());
 builder.Services.AddSingleton<IMaintenanceMode>(services =>
     ActivatorUtilities.CreateInstance<MaintenanceFile>(services, Path.Combine(AppContext.BaseDirectory, "maintenance.txt")));
 
@@ -55,8 +57,11 @@ builder.Services.AddWindowsService(options =>
 builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromMinutes(4));
 
 builder.Services.AddHostedService<Worker>();
+builder.Services.AddHostedService<EmailCheck>();
 builder.Services.AddControllers();
-builder.Services.AddHealthChecks().AddCheck<MonitoringHealthCheck>("monitoring");
+builder.Services.AddHealthChecks()
+    .AddCheck<MonitoringHealthCheck>("monitoring")
+    .AddCheck<EmailHealthCheck>("email");
 
 // Register OpenAPI – the native .NET 10 solution for typed schema generation from controller attributes and DTOs.
 builder.Services.AddOpenApi("v1", options =>
@@ -79,9 +84,9 @@ if (app.Environment.IsDevelopment())
     app.MapScalarApiReference();
 }
 
-// Live: The process answers. Ready: It also monitors all pairs.
+// Live: The process answers. Ready: It also monitors all pairs. Without live and ready: It can also send emails.
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
-app.MapHealthChecks("/health/ready", new HealthCheckOptions { ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Name == "monitoring", ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
 app.MapHealthChecks("/health", new HealthCheckOptions { ResponseWriter = MonitoringHealthCheck.WriteResponseAsync });
 app.MapControllers();
 app.Run();

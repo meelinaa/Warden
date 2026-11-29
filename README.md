@@ -213,6 +213,7 @@ Use the maintenance mode when you work on a service, for example for an update. 
 
 The default settings are made for a local test server. For a real mail server, use `StartTls` or `SslOnConnect`. With `Auto`, an attacker in the network could prevent the encryption. `Auto` is therefore only suitable for a server on the same computer or in a trusted network.
 
+- **Check without an email:** When Warden starts and then once a day, it connects to the mail server and logs in, but sends no email. If this fails, the log and `/health` name the reason. Warden still monitors all pairs and repeats the check, with pauses that grow from 5 minutes to 1 hour. Only a real email can show whether the mail server accepts the sender and the recipient.
 - **Certificate:** The computer must trust the certificate of the mail server. Otherwise, Warden sends nothing, and the log names the reason. If your company has its own certificate authority, install its root certificate. If this authority has no revocation list, also set `CheckCertificateRevocation` to `false`. Without this, the connection fails, because Warden cannot check whether the certificate has been revoked.
 - **Password:** Warden never sends it without encryption, not even with `Auto`. Servers that only accept OAuth are not supported.
 - **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
@@ -312,7 +313,8 @@ By default, the API is available at `http://localhost:5000`. Another address can
 | `GET` | `/api/v1/pairs` | All monitored pairs with current state |
 | `GET` | `/api/v1/pairs/{name}` | Single pair by name – `404` if not found |
 | `GET` | `/health/live` | `200` as long as Warden answers |
-| `GET` | `/health/ready`, `/health` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
+| `GET` | `/health/ready` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
+| `GET` | `/health` | Like `/health/ready`, but also shows why no emails can be sent |
 | `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI), only in development |
 | `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema, only in development |
 
@@ -346,7 +348,7 @@ Example response:
 ```
 
 - `Unhealthy` (`503`): A pair is not monitored, or its last check is too old (two intervals plus 5 minutes, because Warden does not check while it starts and stops services). Use this for an alert in your monitoring system.
-- `Degraded` (`200`): No pairs are configured.
+- `Degraded` (`200`): No pairs are configured, or no emails can be sent. Email problems are only shown in `/health`. Warden still monitors all pairs, so your monitoring system has to check `status` and not only the status code to notice them.
 - Failed requests to `/health` are not logged, because they would be repeated all the time. The log contains the reason why a pair is not monitored.
 
 ---
@@ -381,6 +383,7 @@ Example response:
 
 ### Emails are not arriving
 
+- Open `/health`. If Warden could not use the mail server the last time, it names the reason.
 - Confirm Mailpit is running: `docker ps` – look for `warden-mailpit`
 - Open [http://localhost:8025](http://localhost:8025) to see captured messages
 - For production SMTP, check firewall rules on port 25/587/465 and the settings for [encryption and login](#-email-with-encryption-and-login)

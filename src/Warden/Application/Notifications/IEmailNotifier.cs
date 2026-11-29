@@ -13,4 +13,11 @@ public interface IEmailNotifier
     /// <exception cref="EmailRejectedException">The email will never be accepted, so sending it again would not help.</exception>
     /// <exception cref="Exception">The email could not be sent. It may be possible later.</exception>
     Task SendAlertAsync(string pairName, string subject, string message);
+
+    /// <summary>
+    /// Connects to the mail server and logs in if this is configured, but sends no email.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled because Warden is stopping.</exception>
+    /// <exception cref="Exception">The mail server cannot be used.</exception>
+    Task CheckConnectionAsync(CancellationToken ct);
 }

@@ -12,6 +12,7 @@ This file lists the important changes for everyone who uses Warden. The format f
 - **Encrypted emails with a login**, for mail servers outside of your own network
 - **Protection against a flood of emails:** If an alert is repeated often, Warden sends the further ones together in one email.
 - **No lost alerts:** If the mail server is down, Warden keeps trying for 24 hours.
+- **Check of the mail server:** When Warden starts and then once a day, it connects and logs in without sending an email. `/health` shows why this fails.
 - **Log files**, also if Warden runs as a Windows service. They show every change of a pair's state.
 - **More health checks:** `/health` and `/health/ready` show whether all pairs are monitored, and `/health/live` shows whether Warden answers. The API also shows since when a pair has been in its state and when it was last checked.
 - **Docker health checks:** If a container has its own health check, Warden uses its result.

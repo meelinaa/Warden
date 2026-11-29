@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
+using Warden.Application.Notifications;
 using Warden.Domain.StateMachine;
 using Warden.Infrastructure.Monitoring.Targets;
 
@@ -56,6 +57,50 @@ public class HealthEndpointTests
         await machine.TickAsync(CancellationToken.None);
         factory.Services.GetRequiredService<PairManager>().Register("Shop", machine);
         await AssertAnswersAsync(HttpStatusCode.OK, "{\"status\":\"Healthy\",\"problem\":null}");
+    }
+
+    // [E]RROR: Warden checks the mail server when it starts. Only /health shows a problem with it, because Warden still monitors
+    // all pairs. If there are several problems, all of them are shown.
+    [Fact]
+    public async Task Get_ShowsEmailProblem_OnlyInHealth()
+    {
+        // Arrange
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = CreateFactoryWithoutWorker(baseFactory).WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton(new EmailStatus(new FakeEmailNotifier(new IOException("No connection"))))));
+        using var client = factory.CreateClient();
+
+        async Task<(HttpStatusCode, string)> GetAsync(string path)
+        {
+            var response = await client.GetAsync(path);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+
+        for (var i = 0; i < 100 && factory.Services.GetRequiredService<EmailStatus>().Problem is null; i++)
+            await Task.Delay(50); // The check runs in the background.
+
+        // Act & Assert
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "{\"status\":\"Unhealthy\",\"problem\":\"Pair 'Shop' is not monitored, see the log.\"}"),
+            await GetAsync("/health/ready"));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "{\"status\":\"Unhealthy\",\"problem\":\"Pair 'Shop' is not monitored, see the log. No emails can be sent: No connection\"}"),
+            await GetAsync("/health"));
+
+        var machine = new PairStateMachine("Shop", new NoOpMonitor(), new NoOpMonitor());
+        await machine.TickAsync(CancellationToken.None);
+        factory.Services.GetRequiredService<PairManager>().Register("Shop", machine);
+        Assert.Equal((HttpStatusCode.OK, "{\"status\":\"Healthy\",\"problem\":null}"), await GetAsync("/health/ready"));
+        Assert.Equal((HttpStatusCode.OK, "{\"status\":\"Degraded\",\"problem\":\"No emails can be sent: No connection\"}"), await GetAsync("/health"));
+    }
+
+    // [C]ROSS-CHECK: All emails go through EmailStatus. Otherwise, /health would not know whether an email has failed.
+    [Fact]
+    public void Host_SendsAllEmails_WithEmailStatus()
+    {
+        // Arrange
+        using var factory = new WardenApplicationFactory();
+
+        // Act & Assert
+        Assert.Same(factory.Services.GetRequiredService<EmailStatus>(), factory.Services.GetRequiredService<IEmailNotifier>());
     }
 
     // [B]OUNDARY: Without pairs, the answer names the problem, but it is not an error
