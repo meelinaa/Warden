@@ -334,6 +334,38 @@ public class WorkerTests
         Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Error);
     }
 
+    // [E]RROR: If Warden is stopped during a failover, the failover is completed. Otherwise, no service would be running.
+    [Fact]
+    public async Task StopAsync_DuringFailover_CompletesFailover()
+    {
+        // Arrange: Stopping the main service takes until the test allows it
+        var stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mainStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
+        mainMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>()))
+            .Returns(() => { stopRequested.TrySetResult(); return mainStopped.Task; });
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.FailureThreshold = 1;
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallback);
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+        await stopRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stopTask = _sut.StopAsync(CancellationToken.None);
+        var (stoppedDuringFailover, startsDuringStop) = (stopTask.IsCompleted, fallback.Starts);
+        mainStopped.SetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal((false, 0), (stoppedDuringFailover, startsDuringStop));
+        Assert.Equal((1, HealthStatus.Running), (fallback.Starts, fallback.Status));
+        mainMock.Verify(m => m.StopAsync(It.Is<CancellationToken>(ct => !ct.CanBeCanceled)), Times.Once);
+    }
+
     // [E]RROR: A pair that cannot be monitored is reported at once, the other pairs keep running
     [Fact]
     public async Task ExecuteAsync_ReportsInvalidPairImmediately_AndKeepsMonitoringOthers()

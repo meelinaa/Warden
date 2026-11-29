@@ -44,6 +44,11 @@ builder.Services.AddWindowsService(options =>
     options.ServiceName = "Warden Monitor";
 });
 
+// When Warden is stopped, a running switch between the services must be completed. Otherwise, possibly none of them is running.
+// Windows services can need up to 3 minutes for it: stop the main service, stop an unhealthy fallback and start it again,
+// with up to 1 minute each. Without a running switch, Warden stops at once.
+builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromMinutes(3));
+
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddControllers();
 // Register health checks service required for MapHealthChecks

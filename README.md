@@ -156,6 +156,8 @@ sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto
 sc.exe start "WardenMonitor"
 ```
 
+If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. This can take up to 3 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
+
 ---
 
 ## 🌐 REST API

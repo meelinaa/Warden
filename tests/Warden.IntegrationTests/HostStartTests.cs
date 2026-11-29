@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Warden.Api.Contracts;
 using Warden.Application.Monitoring;
 
@@ -24,6 +25,18 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    // [E]RROR: When Warden is stopped, a running failover must be completed. Windows services can need up to 3 minutes for it.
+    // With the default of 30 seconds, possibly neither the main service nor the fallback would be running.
+    [Fact]
+    public void Host_WaitsLongEnoughForRunningFailover()
+    {
+        // Act
+        var options = factory.Services.GetRequiredService<IOptions<HostOptions>>().Value;
+
+        // Assert
+        Assert.Equal(TimeSpan.FromMinutes(3), options.ShutdownTimeout);
     }
 
     // [R]IGHT: The host also starts the worker. Without it, the API would answer, but nothing would be monitored.
