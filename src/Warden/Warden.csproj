@@ -22,6 +22,14 @@
     <PackageReference Include="Stateless" Version="5.20.1" />
   </ItemGroup>
 
+  <!-- Not used directly. These entries replace vulnerable versions that other packages bring in
+       (Microsoft.AspNetCore.OpenApi and MailKit). Remove them once those packages use patched versions.
+       At runtime, Pkcs comes from the installed ASP.NET Core runtime, which must be 10.0.13 or later. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+  </ItemGroup>
+
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Warden.Tests</_Parameter1>
