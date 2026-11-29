@@ -81,8 +81,8 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      - name: Restore Dependencies
-        run: dotnet restore Warden.slnx
-
-      - name: Dependency Vulnerability Check
-        run: dotnet list package --vulnerable
+      # NU1903 and NU1904: A package has a known vulnerability with high or critical severity. This also applies to
+      # packages that are only used by other packages. NU1900 and NU1905: The packages could not be checked.
+      # All of these fail the job. Less severe vulnerabilities are shown as warnings.
+      - name: Check Packages for Known Vulnerabilities
+        run: dotnet restore Warden.slnx -p:NuGetAuditMode=all "-p:WarningsAsErrors=NU1900%3BNU1903%3BNU1904%3BNU1905"

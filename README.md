@@ -418,6 +418,8 @@ This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.
 
 - **Build & Test**: Builds the solution in Release mode, runs all xUnit tests, and uploads a Code Coverage report as an artifact.
 - **Linting**: Checks formatting via `dotnet format --verify-no-changes` to enforce clean code standards.
-- **Security**: Analyzes NuGet dependencies for known vulnerabilities (`dotnet list package --vulnerable`).
+- **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.
+
+**Dependabot** suggests updates for NuGet packages and GitHub Actions every week, but only if they are at least 14 days old. Security updates do not have to wait.
 
 > **Note:** Since this project does not include a Dockerfile (it only uses Docker Compose for MailHog), no Docker image build step is included in the CI.
