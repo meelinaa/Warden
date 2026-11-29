@@ -623,6 +623,63 @@ public class WindowsServiceMonitorTests
         Assert.Equal(["Start (Stopped)"], services["Reports"].Requests);
     }
 
+    // [E]RROR: Something else starts the service again before Warden has noticed that it has stopped. Warden does not check
+    // the pair while it waits, so it must not wait until the time limit.
+    [Theory]
+    [InlineData(ServiceControllerStatus.StartPending)]
+    [InlineData(ServiceControllerStatus.Running)]
+    [InlineData(ServiceControllerStatus.Paused)]
+    public async Task StopAsync_FailsAtOnce_WhenServiceIsStartedAgain(ServiceControllerStatus newStatus)
+    {
+        // Arrange
+        var service = new FakeWindowsService(_time, ServiceControllerStatus.Running) { StatusAfterStop = newStatus };
+
+        // Act
+        var task = RunAsync("stop", service);
+        Advance(service.ChangeDuration - TimeSpan.FromMilliseconds(500));
+        var failedTooEarly = task.IsCompleted;
+        Advance(TimeSpan.FromMilliseconds(500));
+
+        // Assert
+        Assert.False(failedTooEarly);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal($"Service 'TestService' did not stay stopped. Its status is already {newStatus} again, so something else may have started it.", ex.Message);
+        Assert.Equal(["Stop (Running)"], service.Requests);
+    }
+
+    // [E]RROR: Some services never show that they are stopping. But if a service that was running is starting, it must have been stopped.
+    [Fact]
+    public async Task StopAsync_FailsAtOnce_WhenServiceIsStarting_WithoutStopPending()
+    {
+        // Arrange
+        var service = new FakeWindowsService(_time, ServiceControllerStatus.Running) { ChangeDuration = TimeSpan.Zero, StatusAfterStop = ServiceControllerStatus.StartPending };
+
+        // Act
+        var task = RunAsync("stop", service);
+
+        // Assert
+        Assert.Contains("did not stay stopped", (await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)))).Message);
+    }
+
+    // [B]OUNDARY: If a service is still running and has never shown that it is stopping, it may only be slow.
+    // Warden then waits until the time limit, as for every other status change.
+    [Fact]
+    public async Task StopAsync_WaitsUntilTimeLimit_WhenServiceDoesNotReact()
+    {
+        // Arrange
+        var service = new FakeWindowsService(_time, ServiceControllerStatus.Running) { ChangeDuration = TimeSpan.Zero, StatusAfterStop = ServiceControllerStatus.Running };
+
+        // Act
+        var task = RunAsync("stop", service);
+        Advance(TimeSpan.FromSeconds(29.5));
+        var endedTooEarly = task.IsCompleted;
+        Advance(TimeSpan.FromMilliseconds(500));
+
+        // Assert
+        Assert.False(endedTooEarly);
+        await Assert.ThrowsAsync<System.TimeoutException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     // [R]IGHT: StopAsync calls Stop and Refresh until Stopped
     [Fact]
     public async Task StopAsync_StopsServiceAndWaitsForStopped()

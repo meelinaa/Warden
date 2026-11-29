@@ -132,7 +132,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
             _logger.LogInformation("Attempting to stop service {ServiceName}...", _serviceName);
             serviceController.Stop();
-            await WaitForAsync(serviceController, s => s == ServiceControllerStatus.Stopped, ct);
+            await WaitForStopAsync(serviceController, ct);
             _logger.LogInformation("Service {ServiceName} stopped successfully.", _serviceName);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -191,6 +191,30 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     /// </summary>
     private Task<ServiceControllerStatus> WaitForStableStatusAsync(IServiceControllerWrapper serviceController, CancellationToken ct)
         => WaitForAsync(serviceController, status => status is ServiceControllerStatus.Running or ServiceControllerStatus.Paused or ServiceControllerStatus.Stopped, ct);
+
+    /// <summary>
+    /// Waits until the service has stopped. If something else starts it again before Warden checks its status, Warden never sees
+    /// the status Stopped. It must not wait for it until the time limit, because it does not check the pair during this time.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The service is not stopping any more.</exception>
+    private async Task WaitForStopAsync(IServiceControllerWrapper serviceController, CancellationToken ct)
+    {
+        bool isStopping = false;
+        ServiceControllerStatus result = await WaitForAsync(serviceController, status =>
+        {
+            if (status == ServiceControllerStatus.StopPending)
+            {
+                isStopping = true;
+                return false;
+            }
+
+            // Before it begins to stop, the service may need some time to react. But it can only be starting if it has been stopped.
+            return isStopping || status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StartPending;
+        }, ct);
+
+        if (result != ServiceControllerStatus.Stopped)
+            throw new InvalidOperationException($"Service '{_serviceName}' did not stay stopped. Its status is already {result} again, so something else may have started it.");
+    }
 
     /// <summary>
     /// Waits until the status of the service meets the condition and returns that status.

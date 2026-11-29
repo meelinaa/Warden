@@ -412,6 +412,7 @@ Example response:
 - Once the main service is stable (`RecoveryThreshold`), Warden stops a running fallback and sends "FALLBACK STOPPED". This also applies if someone started it by hand.
 - If the check of the fallback fails, it may still be running. Warden then tries to stop it as well, but only writes this to the log.
 - If the fallback cannot be stopped, Warden sends "FALLBACK NOT STOPPED" and keeps trying, with pauses that grow from 5 seconds to 1 minute
+- If the email or the log says that a Windows service "did not stay stopped", something else has probably started it again, for example a script or another program
 - Warden never stops targets of type `Ping` or `None`
 
 ### Windows Service fails to start

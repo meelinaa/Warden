@@ -35,6 +35,7 @@ This file lists the important changes for everyone who uses Warden. The format f
 - If a check itself fails, for example because Docker cannot be reached, it now counts as a failed check. Before, there was no failover in this case.
 - Services and containers that hang while starting or stopping count as failed after `PendingTimeoutSeconds` (60 by default).
 - Warden only reports a service as stopped when it has really stopped. Before, it did not stop paused services or services that were changing their status, but reported no error.
+- If something else starts a Windows service again while Warden is stopping it, Warden reports this at once. Before, it waited for 30 seconds and did not check the pair during this time.
 - Docker gets enough time to stop a container, for example a database.
 - Paused services and containers are continued instead of failing to start.
 - Emails name the reason if a service or container cannot be started or stopped.

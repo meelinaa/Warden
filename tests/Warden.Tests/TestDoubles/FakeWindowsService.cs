@@ -26,6 +26,11 @@ public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatu
     public ServiceControllerStatus StatusAfterStart { get; init; } = ServiceControllerStatus.Running;
 
     /// <summary>
+    /// The status after a stop. With Running, for example, something else starts the service again before its status is checked.
+    /// </summary>
+    public ServiceControllerStatus StatusAfterStop { get; init; } = ServiceControllerStatus.Stopped;
+
+    /// <summary>
     /// Running services that depend on this one. Windows stops them before it stops this service.
     /// </summary>
     public string[] RunningDependents { get; set; } = [];
@@ -40,7 +45,7 @@ public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatu
     public void Stop()
     {
         RunningDependents = [];
-        HandleRequest("Stop", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped);
+        HandleRequest("Stop", ServiceControllerStatus.StopPending, StatusAfterStop);
     }
 
     public string[] GetRunningDependents() => RunningDependents;
