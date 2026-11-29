@@ -127,8 +127,9 @@ public class PairStateMachineRecoveryTests : PairSimulation
     [InlineData(3, PairState.FallbackActive)]
     public async Task StartedMainService_HasTimeUntilFailureThreshold(int failedChecks, PairState expectedState)
     {
-        // Arrange
+        // Arrange: The main service was healthy before the outage. This must not shorten its time to start.
         var machine = await CreateHealthyPairAsync(Policy);
+        await TickAsync(machine, times: 3);
         _main.StatusAfterStart = HealthStatus.Crashed; // The process runs, but its health check still fails
         await FailOverAsync(machine);
         await TickUntilAsync(machine, PairState.Recovering);
@@ -161,6 +162,27 @@ public class PairStateMachineRecoveryTests : PairSimulation
         Assert.Equal(PairState.Healthy, machine.CurrentState);
         Assert.Equal(1, _main.Starts);
         Assert.Empty(_failedRecoveries);
+    }
+
+    // [B]OUNDARY: The time that the main service hung before its restart must not shorten its time to start
+    [Fact]
+    public async Task HungMainService_HasFullTimeToStart_AfterRestart()
+    {
+        // Arrange: The main service hangs while stopping, does not react to the stop and starts slowly
+        var machine = await CreateHealthyPairAsync(StrictPolicy);
+        _main.Status = HealthStatus.StopPending;
+        _main.StopError = new Exception("no reaction");
+        _main.StatusAfterStart = HealthStatus.StartPending;
+        await TickUntilAsync(machine, PairState.Recovering);
+
+        // Act
+        await TickAsync(machine, times: 12); // Checks from 0 to 55 seconds after the start
+        var stateBeforeTimeout = machine.CurrentState;
+        await TickAsync(machine); // At 60 seconds
+
+        // Assert
+        Assert.Equal(PairState.Recovering, stateBeforeTimeout);
+        Assert.Equal(PairState.FallbackActive, machine.CurrentState);
     }
 
     // [I]NVERSE: After the first successful check, a single failed check is enough to go back, as the fallback is still running

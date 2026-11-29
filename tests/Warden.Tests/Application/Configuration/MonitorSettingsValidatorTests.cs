@@ -232,6 +232,19 @@ public class MonitorSettingsValidatorTests
         static MonitorTargetConfig Ping() => new() { Type = "Ping", HealthCheckUrl = "https://example.com" };
     }
 
+    // [I]NVERSE: Settings that do not belong to the type have no effect, for example after the type was changed
+    [Fact]
+    public void Validate_IgnoresSettingsOfOtherTypes()
+    {
+        // Arrange
+        var pair = new MonitorPairConfig { Name = "Shop", Main = WindowsService("shop"), Fallback = Container("shop-fallback") };
+        pair.Main.ContainerName = "shop-fallback";
+        pair.Fallback.ServiceName = "shop";
+
+        // Act & Assert
+        Assert.Empty(Validate(pair));
+    }
+
     public static TheoryData<Action<MonitorSettings>, string> InvalidGeneralSettings => new()
     {
         { settings => settings.AlertCooldownMinutes = -1, "AlertCooldownMinutes must be at least 0, not -1." },

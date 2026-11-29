@@ -122,13 +122,13 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         }
 
         // A crashed fallback may also be running, but this is not certain. For example, its container may not exist.
-        // Warden tries to stop it as well, but without an alert. After a failed stop, it is more likely to be running.
-        bool isProbablyRunning = _stopFailed || status is HealthStatus.Running or HealthStatus.Paused;
-        if (!isProbablyRunning && status != HealthStatus.Crashed || target.IsObserveOnly || !_stops.IsDue)
+        // Warden tries to stop it as well, but without an alert.
+        bool isRunning = status is HealthStatus.Running or HealthStatus.Paused;
+        if (!isRunning && status != HealthStatus.Crashed || target.IsObserveOnly || !_stops.IsDue)
             return;
 
         Exception? error = await TryStopAsync();
-        if (!isProbablyRunning)
+        if (!isRunning)
             return;
 
         if (error is not null)

@@ -176,9 +176,10 @@ public class PairStateMachineParallelTests : PairSimulation
         Assert.Single(_fallbackStops);
     }
 
-    // [B]OUNDARY: If the fallback stops on its own after a failed stop, for example because it was only slow, there is nothing left to do
+    // [B]OUNDARY: If the fallback is only slow and still stopping after a failed stop, waiting is enough.
+    // Another attempt would only block the checks of this pair. Once it has stopped, this is reported.
     [Fact]
-    public async Task FailedStop_IsNotRepeated_WhenFallbackStopsAnyway()
+    public async Task FailedStop_IsNotRepeated_WhenFallbackIsStillStopping()
     {
         // Arrange
         var machine = await CreateHealthyPairAsync(Policy);
@@ -186,6 +187,8 @@ public class PairStateMachineParallelTests : PairSimulation
         await RecoverWithFailingStopAsync(machine);
 
         // Act
+        _fallback.Status = HealthStatus.StopPending;
+        await TickAsync(machine, times: 20);
         _fallback.Status = HealthStatus.Stopped;
         await TickAsync(machine, times: 20);
 
