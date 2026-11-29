@@ -3,7 +3,10 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.EventLog;
 using Microsoft.Extensions.Options;
+using Serilog.Extensions.Logging;
+using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Logging;
+using Warden.Infrastructure.Monitoring;
 using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Logging;
@@ -28,6 +31,29 @@ public class LoggingSetupTests
         Assert.Contains(files, file => File.ReadAllText(file).Contains(message));
     }
 
+    // [R]IGHT: The log file is easy to read. Names and states are not in quotes.
+    [Fact]
+    public void AddWardenLogging_SavesReadableText()
+    {
+        // Arrange
+        var target = $"Service {Guid.NewGuid()}";
+        var builder = Host.CreateEmptyApplicationBuilder(null);
+        builder.AddWardenLogging();
+
+        // Act
+        using (var host = builder.Build())
+        {
+            var log = new TargetLog(host.Services.GetRequiredService<ILogger<LoggingSetupTests>>(), target, TimeProvider.System);
+            log.WriteCheck(new CheckReport(HealthStatus.Running));
+            log.WriteCheck(new CheckReport(HealthStatus.Crashed, "It does not answer."));
+        }
+
+        // Assert
+        var lines = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "logs"), "warden-*.log").SelectMany(File.ReadLines).ToList();
+        Assert.Single(lines, line => line.EndsWith($" [INF] {target}: Running"));
+        Assert.Single(lines, line => line.EndsWith($" [WRN] {target}: Crashed. It does not answer."));
+    }
+
     // [R]IGHT: Other log targets receive all entries as well. For a Windows service, this is the event log.
     [Fact]
     public void AddWardenLogging_AlsoWritesToOtherTargets()
@@ -40,14 +66,14 @@ public class LoggingSetupTests
 
         // Act
         using (var host = builder.Build())
-            host.Services.GetRequiredService<ILogger<LoggingSetupTests>>().LogInformation("probe");
+            host.Services.GetRequiredService<ILogger<LoggingSetupTests>>().LogInformation("Pair '{PairName}': {Status}", "Shop", HealthStatus.Running);
 
         // Assert
-        Assert.Contains(provider.Logger.Entries, entry => entry.Message == "probe");
+        Assert.Contains(provider.Logger.Entries, entry => entry.Message == "Pair 'Shop': Running");
     }
 
-    // [B]OUNDARY: The event log only contains warnings and errors. The default source exists on every Windows computer.
-    // An own source could only be created by an administrator.
+    // [B]OUNDARY: The event log only contains warnings and errors, but not those for requests to /health. They would be repeated
+    // all the time. The default source exists on every Windows computer. An own source could only be created by an administrator.
     [Fact]
     public void AddWardenLogging_OnlyWritesWarningsToEventLog()
     {
@@ -66,10 +92,11 @@ public class LoggingSetupTests
             Assert.True(string.IsNullOrEmpty(settings.SourceName));
             Assert.False(settings.Filter!("Warden", LogLevel.Information));
             Assert.True(settings.Filter!("Warden", LogLevel.Warning));
+            Assert.False(settings.Filter!("Microsoft.Extensions.Diagnostics.HealthChecks.DefaultHealthCheckService", LogLevel.Error));
         }
     }
 
-    // [I]NVERSE: In the console, every entry only appears once. The console is already covered by Serilog.
+    // [I]NVERSE: In the console, every entry only appears once. Only Serilog writes to the console.
     [Fact]
     public void AddWardenLogging_RemovesDefaultTargets()
     {
@@ -80,6 +107,7 @@ public class LoggingSetupTests
         builder.AddWardenLogging();
 
         // Assert
-        Assert.DoesNotContain(builder.Services, service => service.ServiceType == typeof(ILoggerProvider));
+        using var host = builder.Build();
+        Assert.IsType<SerilogLoggerProvider>(Assert.Single(host.Services.GetServices<ILoggerProvider>()));
     }
 }

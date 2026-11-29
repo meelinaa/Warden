@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging.EventLog;
 using Serilog;
+using Serilog.Extensions.Logging;
 
 namespace Warden.Infrastructure.Logging;
 
@@ -17,23 +18,27 @@ public static class LoggingSetup
         string folder = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         Environment.SetEnvironmentVariable("WARDEN_FOLDER", folder);
 
-        builder.Logging.ClearProviders(); // Serilog already writes to the console.
+        // Serilog replaces the default targets, for example the console. It receives all entries and chooses the level itself.
+        builder.Logging.ClearProviders();
+        builder.Logging.SetMinimumLevel(LogLevel.Trace);
+        builder.Services.AddSingleton<ILoggerProvider>(_ => new SerilogLoggerProvider(CreateLogger(builder.Configuration, folder), dispose: true));
+
         if (OperatingSystem.IsWindows())
             ConfigureEventLog(builder.Services);
+    }
 
-        builder.Services.AddSerilog(config =>
+    private static Serilog.Core.Logger CreateLogger(IConfiguration configuration, string folder)
+    {
+        LoggerConfiguration config = new LoggerConfiguration().ReadFrom.Configuration(configuration);
+
+        // Without any targets, for example with an old appsettings.json, the log would be lost without a message.
+        if (!configuration.GetSection("Serilog:WriteTo").Exists())
         {
-            config.ReadFrom.Configuration(builder.Configuration);
+            config.WriteTo.Console()
+                .WriteTo.File(Path.Combine(folder, "logs", "warden-.log"), rollingInterval: RollingInterval.Day);
+        }
 
-            // Without any targets, for example with an old appsettings.json, the log would be lost without a message.
-            if (!builder.Configuration.GetSection("Serilog:WriteTo").Exists())
-            {
-                config.WriteTo.Console()
-                    .WriteTo.File(Path.Combine(folder, "logs", "warden-.log"), rollingInterval: RollingInterval.Day);
-            }
-        },
-        preserveStaticLogger: true, // Every host has its own logger. Otherwise, tests that run in parallel would share one.
-        writeToProviders: true); // Also writes to the event log.
+        return config.CreateLogger();
     }
 
     /// <summary>
@@ -46,7 +51,8 @@ public static class LoggingSetup
         services.PostConfigure<EventLogSettings>(settings =>
         {
             settings.SourceName = ""; // The default source exists on every Windows computer. Only an administrator could create an own one.
-            settings.Filter = (_, level) => level >= LogLevel.Warning;
+            settings.Filter = (category, level) => level >= LogLevel.Warning
+                && !category.StartsWith("Microsoft.Extensions.Diagnostics.HealthChecks"); // Would be repeated with every request to /health.
         });
     }
 }

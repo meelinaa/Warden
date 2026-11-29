@@ -23,11 +23,12 @@ internal sealed class TargetLog(ILogger logger, string target, TimeProvider time
         bool isNewProblem = report.Problem is not null && IsNew(report.Problem);
         bool hasChanged = _lastCheck != (report.Status, report.Problem);
         _lastCheck = (report.Status, report.Problem);
+        string status = report.Status.ToString(); // Otherwise, it would be in quotes in the log file.
 
         if (report.Problem is not null && (isNewProblem || hasChanged))
-            logger.LogWarning(isNewProblem ? report.Error : null, "{Target}: {Status}. {Problem}", target, report.Status, report.Problem);
+            logger.LogWarning(isNewProblem ? report.Error : null, "{Target}: {Status}. {Problem}", target, status, report.Problem);
         else if (hasChanged)
-            logger.LogInformation("{Target}: {Status}", target, report.Status);
+            logger.LogInformation("{Target}: {Status}", target, status);
     }
 
     /// <summary>
