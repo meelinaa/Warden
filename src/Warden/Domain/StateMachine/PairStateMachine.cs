@@ -13,8 +13,8 @@ public class PairStateMachine
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
     private readonly PairPolicy _policy;
-    private readonly CheckStreak _mainChecks = new();
-    private readonly CheckStreak _fallbackChecks = new();
+    private readonly CheckStreak _mainChecks;
+    private readonly CheckStreak _fallbackChecks;
     private readonly RetryBackoff _fallbackStarts;
     private bool _fallbackFailureReported;
 
@@ -36,18 +36,23 @@ public class PairStateMachine
     /// <param name="mainTarget">The target that normally does the work.</param>
     /// <param name="fallbackTarget">The target that takes over when the main target fails.</param>
     /// <param name="policy">Defines when the pair switches. Without it, the default values apply.</param>
-    /// <param name="timeProvider">Clock for the pauses between start attempts. Only tests need to replace it.</param>
+    /// <param name="timeProvider">Clock for time limits and pauses. Only tests need to replace it.</param>
     public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget,
         PairPolicy? policy = null, TimeProvider? timeProvider = null)
     {
         _policy = policy ?? PairPolicy.Default;
         ArgumentOutOfRangeException.ThrowIfLessThan(_policy.FailureThreshold, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(_policy.RecoveryThreshold, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_policy.PendingTimeout, TimeSpan.Zero);
 
         Name = name;
         _mainTarget = mainTarget;
         _fallbackTarget = fallbackTarget;
-        _fallbackStarts = new RetryBackoff(timeProvider ?? TimeProvider.System);
+
+        timeProvider ??= TimeProvider.System;
+        _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
+        _fallbackChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
+        _fallbackStarts = new RetryBackoff(timeProvider);
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
 
@@ -114,15 +119,13 @@ public class PairStateMachine
 
         bool fallbackWasActive = _machine.State == PairState.FallbackActive;
 
-        switch (status)
+        switch (_mainChecks.Add(status))
         {
-            case HealthStatus.Running:
+            case CheckResult.Success:
                 await HandleSuccessfulCheckAsync();
                 break;
 
-            case HealthStatus.Stopped:
-            case HealthStatus.Paused:
-            case HealthStatus.Crashed:
+            case CheckResult.Failure:
                 await HandleFailedCheckAsync();
                 break;
         }
@@ -154,8 +157,6 @@ public class PairStateMachine
     /// </summary>
     private async Task HandleSuccessfulCheckAsync()
     {
-        _mainChecks.AddSuccess();
-
         if (_machine.CanFire(PairTrigger.HealthCheckOk))
             await _machine.FireAsync(PairTrigger.HealthCheckOk);
         else if (_mainChecks.Successes >= _policy.RecoveryThreshold && _machine.CanFire(PairTrigger.RecoveryConfirmed))
@@ -168,8 +169,6 @@ public class PairStateMachine
     /// </summary>
     private async Task HandleFailedCheckAsync()
     {
-        _mainChecks.AddFailure();
-
         if (_machine.CanFire(PairTrigger.HealthCheckFailed))
             await _machine.FireAsync(PairTrigger.HealthCheckFailed);
 
@@ -211,18 +210,14 @@ public class PairStateMachine
     /// </summary>
     private async Task SuperviseFallbackAsync(HealthStatus status)
     {
-        switch (status)
+        switch (_fallbackChecks.Add(status))
         {
-            case HealthStatus.Running:
-                _fallbackChecks.AddSuccess();
+            case CheckResult.Success:
                 if (_fallbackChecks.Successes >= _policy.RecoveryThreshold)
                     await HandleStableFallbackAsync();
                 break;
 
-            case HealthStatus.Stopped:
-            case HealthStatus.Paused:
-            case HealthStatus.Crashed:
-                _fallbackChecks.AddFailure();
+            case CheckResult.Failure:
                 // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
                 if (_fallbackFailureReported || _fallbackChecks.Failures >= _policy.FailureThreshold)
                     await HandleFailedFallbackAsync(status);

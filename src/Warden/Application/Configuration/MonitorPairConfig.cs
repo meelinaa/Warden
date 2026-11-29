@@ -24,11 +24,17 @@ public class MonitorPairConfig
     public int RecoveryThreshold { get; set; } = PairPolicy.Default.RecoveryThreshold;
 
     /// <summary>
+    /// How long a target may be changing its status, for example while starting. After that, every check counts as failed.
+    /// </summary>
+    public int PendingTimeoutSeconds { get; set; } = (int)PairPolicy.Default.PendingTimeout.TotalSeconds;
+
+    /// <summary>
     /// Returns the settings that define when the pair switches between its targets.
     /// </summary>
     public PairPolicy ToPolicy() => new()
     {
         FailureThreshold = FailureThreshold,
-        RecoveryThreshold = RecoveryThreshold
+        RecoveryThreshold = RecoveryThreshold,
+        PendingTimeout = TimeSpan.FromSeconds(PendingTimeoutSeconds)
     };
 }

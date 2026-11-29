@@ -257,16 +257,24 @@ public class PairStateMachineTests
         Assert.Contains(messages, m => m.Contains("Failed to stop fallback") && m.Contains("access denied"));
     }
 
-    // [B]OUNDARY: Thresholds below 1 make no sense
+    public static TheoryData<PairPolicy> InvalidPolicies => new()
+    {
+        new PairPolicy { FailureThreshold = 0 },
+        new PairPolicy { FailureThreshold = -1 },
+        new PairPolicy { RecoveryThreshold = 0 },
+        new PairPolicy { RecoveryThreshold = -1 },
+        new PairPolicy { PendingTimeout = TimeSpan.Zero },
+        new PairPolicy { PendingTimeout = TimeSpan.FromSeconds(-1) }
+    };
+
+    // [B]OUNDARY: Thresholds below 1 and times without a duration make no sense
     [Theory]
-    [InlineData(0, 1)]
-    [InlineData(-1, 1)]
-    [InlineData(1, 0)]
-    [InlineData(1, -1)]
-    public void Constructor_Throws_WhenThresholdIsBelowOne(int failureThreshold, int recoveryThreshold)
+    [MemberData(nameof(InvalidPolicies), DisableDiscoveryEnumeration = true)]
+    public void Constructor_Throws_WhenPolicyIsInvalid(PairPolicy policy)
     {
         // Act & Assert
-        Assert.Throws<ArgumentOutOfRangeException>(() => CreateMachine(failureThreshold, recoveryThreshold));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new PairStateMachine("TestPair", _mainTargetMock.Object, _fallbackTargetMock.Object, policy));
     }
 
     // [E]RROR: A check that throws counts as failed, so a faulty monitor cannot block the failover

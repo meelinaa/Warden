@@ -50,9 +50,15 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
                 case ServiceControllerStatus.StopPending:
                     _logger.LogInformation("Service {ServiceName} is Stopping", _serviceName);
                     return HealthStatus.StopPending;
-                default:
-                    _logger.LogInformation("Service {ServiceName} status is Changing", _serviceName);
+                case ServiceControllerStatus.PausePending:
+                    _logger.LogInformation("Service {ServiceName} is Pausing", _serviceName);
+                    return HealthStatus.PausePending;
+                case ServiceControllerStatus.ContinuePending:
+                    _logger.LogInformation("Service {ServiceName} is Continuing", _serviceName);
                     return HealthStatus.ContinuePending;
+                default:
+                    _logger.LogWarning("Service {ServiceName} has an unknown status: {Status}", _serviceName, serviceController.Status);
+                    return HealthStatus.Crashed;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

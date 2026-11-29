@@ -1,13 +1,14 @@
 using Microsoft.Extensions.Configuration;
 using Warden.Application.Configuration;
+using Warden.Domain.StateMachine;
 
 namespace Warden.Tests.Application.Configuration;
 
 public class MonitorPairConfigTests
 {
-    // [R]IGHT: Thresholds are read from the configuration
+    // [R]IGHT: The settings are read from the configuration and passed on to the state machine
     [Fact]
-    public void Thresholds_AreBoundFromConfiguration()
+    public void ToPolicy_ReturnsSettingsFromConfiguration()
     {
         // Arrange
         var configuration = new ConfigurationBuilder()
@@ -15,7 +16,8 @@ public class MonitorPairConfigTests
             {
                 ["MonitorPairs:0:Name"] = "OrderService",
                 ["MonitorPairs:0:FailureThreshold"] = "5",
-                ["MonitorPairs:0:RecoveryThreshold"] = "4"
+                ["MonitorPairs:0:RecoveryThreshold"] = "4",
+                ["MonitorPairs:0:PendingTimeoutSeconds"] = "90"
             })
             .Build();
 
@@ -23,19 +25,26 @@ public class MonitorPairConfigTests
         var pair = Assert.Single(configuration.Get<MonitorSettings>()!.MonitorPairs);
 
         // Assert
-        Assert.Equal(5, pair.FailureThreshold);
-        Assert.Equal(4, pair.RecoveryThreshold);
+        var expected = new PairPolicy
+        {
+            FailureThreshold = 5,
+            RecoveryThreshold = 4,
+            PendingTimeout = TimeSpan.FromSeconds(90)
+        };
+        Assert.Equal(expected, pair.ToPolicy());
     }
 
-    // [B]OUNDARY: Without thresholds a single failed check must not cause a failover
+    // [B]OUNDARY: Without settings, a single failed check or a slow start must not cause a failover
     [Fact]
-    public void Thresholds_HaveSafeDefaults()
+    public void ToPolicy_HasSafeDefaults()
     {
         // Act
-        var pair = new MonitorPairConfig();
+        var policy = new MonitorPairConfig().ToPolicy();
 
         // Assert
-        Assert.Equal(3, pair.FailureThreshold);
-        Assert.Equal(2, pair.RecoveryThreshold);
+        Assert.Equal(PairPolicy.Default, policy);
+        Assert.Equal(3, policy.FailureThreshold);
+        Assert.Equal(2, policy.RecoveryThreshold);
+        Assert.Equal(TimeSpan.FromSeconds(60), policy.PendingTimeout);
     }
 }

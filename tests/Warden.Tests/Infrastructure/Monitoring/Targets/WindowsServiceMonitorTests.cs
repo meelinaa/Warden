@@ -46,32 +46,26 @@ public class WindowsServiceMonitorTests
             _time.Advance(TimeSpan.FromMilliseconds(500));
     }
 
-    // [R]IGHT: Status Running returns Running
-    [Fact]
-    public async Task CheckHealthAsync_ReturnsRunning_WhenServiceIsRunning()
+    // [R]IGHT: Every Windows status is translated. An unknown status must not be treated as harmless.
+    [Theory]
+    [InlineData(ServiceControllerStatus.Running, HealthStatus.Running)]
+    [InlineData(ServiceControllerStatus.Stopped, HealthStatus.Stopped)]
+    [InlineData(ServiceControllerStatus.Paused, HealthStatus.Paused)]
+    [InlineData(ServiceControllerStatus.StartPending, HealthStatus.StartPending)]
+    [InlineData(ServiceControllerStatus.StopPending, HealthStatus.StopPending)]
+    [InlineData(ServiceControllerStatus.PausePending, HealthStatus.PausePending)]
+    [InlineData(ServiceControllerStatus.ContinuePending, HealthStatus.ContinuePending)]
+    [InlineData((ServiceControllerStatus)99, HealthStatus.Crashed)]
+    public async Task CheckHealthAsync_TranslatesWindowsStatus(ServiceControllerStatus windowsStatus, HealthStatus expected)
     {
         // Arrange
-        _controllerMock.Setup(c => c.Status).Returns(ServiceControllerStatus.Running);
+        _controllerMock.Setup(c => c.Status).Returns(windowsStatus);
 
         // Act
         var result = await _sut.CheckHealthAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Running, result);
-    }
-
-    // [B]OUNDARY: Status Stopped returns Stopped
-    [Fact]
-    public async Task CheckHealthAsync_ReturnsStopped_WhenServiceIsStopped()
-    {
-        // Arrange
-        _controllerMock.Setup(c => c.Status).Returns(ServiceControllerStatus.Stopped);
-
-        // Act
-        var result = await _sut.CheckHealthAsync(CancellationToken.None);
-
-        // Assert
-        Assert.Equal(HealthStatus.Stopped, result);
+        Assert.Equal(expected, result);
     }
 
     // [E]RROR: Exception returns Crashed

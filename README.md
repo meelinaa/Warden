@@ -53,7 +53,8 @@ Warden is driven by `appsettings.json`:
       },
       "HealthCheckIntervalSeconds": 5,
       "FailureThreshold": 3,
-      "RecoveryThreshold": 2
+      "RecoveryThreshold": 2,
+      "PendingTimeoutSeconds": 60
     },
     {
       "Name": "GooglePing",
@@ -79,6 +80,7 @@ Warden is driven by `appsettings.json`:
 | `HealthCheckIntervalSeconds` | `5` | Pause between two checks in seconds (at least `1`) |
 | `FailureThreshold` | `3` | Failed checks in a row before the fallback takes over. Until then, the pair is `Degraded` and nothing is switched. With `1`, the first failed check is enough. |
 | `RecoveryThreshold` | `2` | Successful checks in a row in `Recovering` before the fallback is stopped and the pair is `Healthy` again. A single failed check sends the pair back to `FallbackActive`. |
+| `PendingTimeoutSeconds` | `60` | How many seconds a target may be changing its status, for example while starting or stopping (at least `1`). After that, every check counts as failed. Use a higher value if a service needs longer to start, or if its Docker health check has a longer start period. |
 
 With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
 

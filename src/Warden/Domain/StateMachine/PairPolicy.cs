@@ -16,4 +16,9 @@ public sealed record PairPolicy
     /// Successful checks in a row in Recovering before the fallback is stopped and the pair is healthy again.
     /// </summary>
     public int RecoveryThreshold { get; init; } = 2;
+
+    /// <summary>
+    /// How long a target may be changing its status, for example while starting. After that, every check counts as failed.
+    /// </summary>
+    public TimeSpan PendingTimeout { get; init; } = TimeSpan.FromSeconds(60);
 }
