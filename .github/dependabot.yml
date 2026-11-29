@@ -26,8 +26,21 @@ updates:
       default-days: 14
 
   - package-ecosystem: docker-compose
-    directory: /
+    directories:
+      - /
+      - /demo
     schedule:
       interval: weekly
     cooldown:
       default-days: 14
+
+  - package-ecosystem: docker
+    directory: /demo
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    ignore:
+      # The images of .NET must match the target framework (.NET 10).
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]

@@ -71,6 +71,18 @@ jobs:
       - name: Test Published App
         run: bash tests/smoke-test.sh
 
+  # Plays the demo with real containers: outage, failover, alert and the return to the main server.
+  demo:
+    name: Demo (End-to-End Test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Run Demo
+        run: bash demo/test.sh
+
   lint:
     name: Lint & Format Check
     runs-on: ubuntu-latest

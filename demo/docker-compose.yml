@@ -1,0 +1,44 @@
+# Demo: Warden monitors a small shop with a main and a fallback server.
+# The steps are in the README, section "Demo".
+name: warden-demo
+
+services:
+  # Users only know this address: http://localhost:8090. It forwards them to the server that answers.
+  proxy:
+    image: caddy:2.11.9-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./page:/srv:ro
+    ports:
+      - "127.0.0.1:8090:8080"
+
+  main:
+    image: caddy:2.11.9-alpine
+    container_name: warden-demo-main
+    command: caddy respond --listen :8080 --body main
+
+  # Only Warden should start this server. Docker Compose starts all containers once, so it ends at its first start.
+  fallback:
+    image: caddy:2.11.9-alpine
+    container_name: warden-demo-fallback
+    command: sh -c "if [ -f /tmp/created ]; then exec caddy respond --listen :8080 --body fallback; fi; touch /tmp/created"
+
+  # Shows the emails of Warden: http://localhost:8091
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    ports:
+      - "127.0.0.1:8091:8025"
+
+  warden:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    depends_on:
+      - main
+      - fallback
+      - mailpit
+    volumes:
+      - ./appsettings.json:/app/appsettings.json:ro
+      # Warden starts and stops the two servers. This access allows full control over Docker, but the settings
+      # only contain these two containers.
+      - /var/run/docker.sock:/var/run/docker.sock
