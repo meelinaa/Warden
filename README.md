@@ -1,8 +1,43 @@
 # Warden – Resilient Service Monitor & Failover Orchestrator
 
+[![CI](https://github.com/meelinaa/Warden/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/meelinaa/Warden/actions/workflows/ci.yml)
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-brightgreen)](LICENSE)
+
 Warden is a background service built with **.NET 10**. It monitors the health of critical system components and automatically triggers failover when a primary service crashes or becomes unresponsive.
 
 > **Note:** Warden is an orchestrator, not a provisioner. All monitored targets (Windows Services, Docker Containers) must already exist on the host. Warden only observes, starts, and stops them.
+
+---
+
+## 🎬 Demo
+
+A small shop has a main and a fallback server, and Warden monitors both. If the main server fails, users are served by the fallback about 6 seconds later. After about 20 more seconds, Warden starts the main server again. Once it is stable, Warden stops the fallback.
+
+![Recording of the demo: The main server fails, the fallback takes over, and Warden returns to the main server](demo/images/failover.gif)
+
+*A real run. Only the waiting times between the pictures are shortened. The list shows the real times.*
+
+To try it yourself, you only need Docker with Docker Compose:
+
+```bash
+# 1. Start the demo (run from repo root). The first start takes a few minutes.
+docker compose -f demo/docker-compose.yml up -d --build
+
+# 2. Open http://localhost:8090. Then let the main server fail and watch the page:
+docker kill warden-demo-main
+
+# 3. Remove the demo again
+docker compose -f demo/docker-compose.yml down
+```
+
+Warden sends two emails. You can read them at [http://localhost:8091](http://localhost:8091):
+
+![Emails from Warden: MAIN SERVICE CRASHED and SERVICE RECOVERED](demo/images/emails.png)
+
+- The container of Warden has full access to Docker (`/var/run/docker.sock`), because it has to start and stop containers. Its settings only contain the two servers of the demo.
+- In a container, Warden cannot control Windows services. For them, install it as a [Windows service](#-deployment-windows-service).
+- `bash demo/test.sh` plays the whole demo and checks every step. The CI does this as well.
 
 ---
 
@@ -10,6 +45,7 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 
 - **Multi-Target Monitoring:** Windows Services, Docker Containers, HTTP/HTTPS endpoints
 - **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
+- **Maintenance Mode:** Pauses all switching for single pairs or for all of them, without a restart
 - **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP)
 - **REST API:** Real-time pair status via `GET /api/v1/pairs` and `GET /api/v1/pairs/{name}`
 - **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1` (only in development)
@@ -419,9 +455,15 @@ Example response:
 This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability. It runs for every push and pull request to `master`:
 
 - **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests. Then it publishes Warden, starts it and checks that it really monitors something (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
-- **Linting**: Checks formatting via `dotnet format --verify-no-changes` to enforce clean code standards.
+- **Demo**: Builds the [demo](#-demo) and plays it with real containers: outage, failover, alert and the return to the main server (`demo/test.sh`).
+- **Linting**: Checks the formatting and the rules in `.editorconfig` via `dotnet format --verify-no-changes`. In the CI, compiler warnings are errors.
 - **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.
 
-**Dependabot** suggests updates for NuGet packages and GitHub Actions every week, but only if they are at least 14 days old. Security updates do not have to wait.
+**Dependabot** suggests updates for NuGet packages, GitHub Actions and Docker images every week, but only if they are at least 14 days old. Security updates do not have to wait.
 
-> **Note:** Since this project does not include a Dockerfile (it only uses Docker Compose for Mailpit), no Docker image build step is included in the CI.
+---
+
+## 📄 Changelog and License
+
+All important changes are in the [changelog](CHANGELOG.md). Warden is available under the [MIT License](LICENSE).
+
