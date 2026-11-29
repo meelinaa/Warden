@@ -123,6 +123,12 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
             return Task.CompletedTask;
         };
 
+        stateMachine.OnStateChangedAsync += (sender, message) =>
+        {
+            _logger.LogInformation("Pair '{PairName}': {Message}", sender.Name, message);
+            return Task.CompletedTask;
+        };
+
         return stateMachine;
     }
 }

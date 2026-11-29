@@ -43,6 +43,7 @@ public class PairStateMachine
     public event Func<PairStateMachine, string, Task>? OnFallbackStoppedAsync;
     public event Func<PairStateMachine, string, Task>? OnFallbackStopFailedAsync;
     public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
+    public event Func<PairStateMachine, string, Task>? OnStateChangedAsync;
 
     /// <summary>
     /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
@@ -80,7 +81,11 @@ public class PairStateMachine
         _snapshot = CreateSnapshot();
 
         // This happens before the actions of the new state, so a long failover is visible from the beginning.
-        _machine.OnTransitioned(_ => UpdateSnapshot());
+        _machine.OnTransitionedAsync(async transition =>
+        {
+            UpdateSnapshot();
+            await NotifyAsync(OnStateChangedAsync, $"The state has changed from {transition.Source} to {transition.Destination}.");
+        });
 
         // 1. Startup: Clean entry point. 
         // The worker fires "Initialized" to officially start monitoring.

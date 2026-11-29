@@ -49,6 +49,47 @@ public class PairStateMachineSnapshotTests : PairSimulation
         Assert.Equal((PairState.FallbackActive, HealthStatus.Crashed), duringFailover);
     }
 
+    // [R]IGHT: Every change of the state is reported, so the log shows the course of an outage
+    [Fact]
+    public async Task StateChanges_AreReported()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(new PairPolicy { FailureThreshold = 2, RecoveryThreshold = 2 });
+
+        // Act
+        await FailOverAsync(machine);
+        await TickUntilAsync(machine, PairState.Healthy);
+        await TickAsync(machine, times: 5);
+
+        // Assert
+        Assert.Equal(
+            [
+                "The state has changed from Startup to Healthy.",
+                "The state has changed from Healthy to Degraded.",
+                "The state has changed from Degraded to FallbackActive.",
+                "The state has changed from FallbackActive to Recovering.",
+                "The state has changed from Recovering to Healthy."
+            ],
+            _stateChanges);
+    }
+
+    // [C]ROSS-CHECK: The change is reported before the failover begins. Otherwise, the log would have the wrong order.
+    [Fact]
+    public async Task StateChange_IsReportedBeforeFailover()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(new PairPolicy { FailureThreshold = 1 });
+        string? lastChange = null;
+        _fallback.OnStart = () => lastChange = _stateChanges.Last();
+        _main.Status = HealthStatus.Crashed;
+
+        // Act
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Equal("The state has changed from Degraded to FallbackActive.", lastChange);
+    }
+
     // [R]IGHT: A snapshot never changes. Otherwise, its values could change while the API is reading them.
     [Fact]
     public async Task Snapshot_IsNotChangedLater()

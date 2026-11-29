@@ -139,7 +139,7 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 Warden writes its log to the console and to the folder `logs` next to `Warden.exe`, also when it runs as a Windows service. A new file starts every day and after 20 MB. The last 31 files are kept.
 
-Health checks are only logged when their result changes, for example `Service OrderService.Main: Stopped`. A lasting problem is repeated once per hour. The log therefore stays readable, even during a long outage.
+The log contains every change of a pair's state. Health checks are only logged when their result changes, for example `Service OrderService.Main: Stopped`. A lasting problem is repeated once per hour. The log therefore stays readable, even during a long outage.
 
 The section `Serilog` in `appsettings.json` contains all settings:
 

@@ -204,6 +204,25 @@ public class WorkerTests
         Assert.Equal(["FALLBACK NOT STOPPED", "FALLBACK STOPPED"], subjects.Order());
     }
 
+    // [R]IGHT: The log shows every change of the state, but this alone sends no email
+    [Fact]
+    public async Task CreatePair_LogsStateChanges()
+    {
+        // Arrange
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+        var pair = new MonitorPairConfig { Name = "LogPair" };
+        var machine = sut.CreatePair(pair, new FakeMonitorTarget(HealthStatus.Crashed), new NoOpMonitor(), sut.CreateAlerts(pair.Name));
+        await machine.FireAsync(PairTrigger.Initialized);
+
+        // Act
+        await machine.TickAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Contains(logger.Entries, e => (e.Level, e.Message) == (LogLevel.Information, "Pair 'LogPair': The state has changed from Healthy to Degraded."));
+        Assert.Empty(_emailNotifierMock.Invocations);
+    }
+
     // [E]RROR: Exception in background email task is caught and logged
     [Fact]
     public async Task CreatePair_BackgroundEmailTask_CatchesException()
