@@ -160,4 +160,93 @@ public class WorkerTests
         Assert.Equal(PairState.Healthy, _pairManager.Get("TestPair")!.CurrentState);
         Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Error);
     }
+
+    // [E]RROR: A pair that cannot be monitored is reported at once, the other pairs keep running
+    [Fact]
+    public async Task ExecuteAsync_ReportsInvalidPairImmediately_AndKeepsMonitoringOthers()
+    {
+        // Arrange
+        var invalidPair = new MonitorPairConfig { Name = "InvalidPair", Main = new MonitorTargetConfig { Type = "Dokcer" } };
+        _optionsMock.Object.Value.MonitorPairs.Insert(0, invalidPair);
+        _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Returns(new NoOpMonitor());
+        _targetFactoryMock.Setup(f => f.Create(invalidPair.Main)).Throws(new NotSupportedException("Target type 'Dokcer' is not supported."));
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => logger.Entries.Any(e => e.Level == LogLevel.Critical));
+        await Wait.UntilAsync(() => _pairManager.Get("TestPair")?.LastMainHealth is not null);
+
+        // Assert
+        var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
+        Assert.Contains("InvalidPair", entry.Message);
+        Assert.IsType<NotSupportedException>(entry.Exception);
+        Assert.Null(_pairManager.Get("InvalidPair"));
+        Assert.False(sut.ExecuteTask!.IsCompleted, "The valid pair must still be monitored.");
+
+        await sut.StopAsync(CancellationToken.None);
+    }
+
+    // [B]OUNDARY: Without a positive interval a pair would be checked nonstop (0) or only once (negative)
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public async Task ExecuteAsync_ReportsPair_WhenIntervalIsNotPositive(int intervalSeconds)
+    {
+        // Arrange
+        var invalidPair = new MonitorPairConfig { Name = "InvalidPair", HealthCheckIntervalSeconds = intervalSeconds };
+        _optionsMock.Object.Value.MonitorPairs.Add(invalidPair);
+        _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Returns(new NoOpMonitor());
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => logger.Entries.Any(e => e.Level == LogLevel.Critical));
+
+        // Assert
+        var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
+        Assert.Contains("InvalidPair", entry.Message);
+        Assert.Null(_pairManager.Get("InvalidPair")); // The API must not show a pair that is not monitored
+
+        await sut.StopAsync(CancellationToken.None);
+    }
+
+    // [E]RROR: If no pair can be monitored, the worker fails, so the host stops instead of running without a purpose
+    [Fact]
+    public async Task ExecuteAsync_Fails_WhenNoPairCanBeMonitored()
+    {
+        // Arrange
+        _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Throws(new NotSupportedException("not supported"));
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+
+        // Assert
+        await Assert.ThrowsAsync<NotSupportedException>(() => _sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    // [E]RROR: An error during a check is logged and does not end the monitoring
+    [Fact]
+    public async Task ExecuteAsync_KeepsMonitoring_AfterErrorInCheck()
+    {
+        // Arrange
+        var checks = 0;
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Interlocked.Increment(ref checks) == 1 ? throw new InvalidOperationException("first check fails") : HealthStatus.Running);
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => _pairManager.Get("TestPair")?.LastMainHealth == HealthStatus.Running);
+
+        // Assert
+        Assert.True(checks >= 2);
+
+        await _sut.StopAsync(CancellationToken.None);
+    }
 }
