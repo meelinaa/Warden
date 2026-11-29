@@ -96,7 +96,7 @@ Quick start:
 
 ```powershell
 # 1. Publish
-dotnet publish ./Warden/Warden.csproj -c Release -r win-x64 --self-contained false -o C:\Deploy\Warden
+dotnet publish ./src/Warden/Warden.csproj -c Release -r win-x64 --self-contained false -o C:\Deploy\Warden
 
 # 2. Install (run as Administrator)
 sc.exe create "WardenMonitor" binPath= "C:\Deploy\Warden\Warden.exe" start= auto DisplayName= "Warden Monitor Service"

@@ -1,0 +1,80 @@
+using MailKit.Net.Smtp;
+using Microsoft.Extensions.Options;
+using MimeKit;
+using Serilog;
+using Polly;
+using Polly.Retry;
+using Warden.Application.Configuration;
+using Warden.Application.Notifications;
+
+namespace Warden.Infrastructure.Notifications;
+
+/// <summary>
+/// Implements IEmailNotifier using MailKit.
+/// Connects to an SMTP server (e.g., MailHog) without SSL/TLS for local operation.
+/// Includes an automatic retry logic using Polly to handle transient network issues.
+/// </summary>
+public class SmtpEmailNotifier : IEmailNotifier
+{
+    private readonly IOptions<MonitorSettings> _options;
+    private readonly AsyncRetryPolicy _retryPolicy;
+    private readonly Func<MailKit.Net.Smtp.ISmtpClient> _clientFactory;
+
+    /// <summary>
+    /// Initializes a new instance of the SmtpEmailNotifier class.
+    /// Configures the Polly retry policy for resilient email sending.
+    /// </summary>
+    public SmtpEmailNotifier(IOptions<MonitorSettings> options, Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null)
+    {
+        _options = options;
+        _clientFactory = clientFactory ?? (() => new SmtpClient());
+        
+        // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
+        _retryPolicy = Policy
+            .Handle<Exception>()
+            .WaitAndRetryAsync(
+                retryCount: 3,
+                sleepDurationProvider: attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt)),
+                onRetry: (exception, timeSpan, retryCount, context) =>
+                {
+                    Log.Warning(exception, "Email send failed. Retrying ({RetryCount}/3) in {Delay}s...", retryCount, timeSpan.TotalSeconds);
+                });
+    }
+
+    /// <summary>
+    /// Asynchronously sends an email alert using the configured SMTP settings.
+    /// Retries automatically on failure according to the configured Polly policy.
+    /// </summary>
+    public async Task SendAlertAsync(string pairName, string subject, string message)
+    {
+        SmtpSettings smtpConfig = _options.Value.Smtp;
+
+        try
+        {
+            await _retryPolicy.ExecuteAsync(async () =>
+            {
+                MimeMessage email = new();
+                email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
+                email.To.Add(new MailboxAddress("Admin", smtpConfig.ToEmail));
+                email.Subject = $"[Warden] {pairName}: {subject}";
+
+                email.Body = new TextPart(MimeKit.Text.TextFormat.Plain)
+                {
+                    Text = message
+                };
+
+                using MailKit.Net.Smtp.ISmtpClient client = _clientFactory();
+                // Connect without SSL/TLS for local mail server compatibility
+                await client.ConnectAsync(smtpConfig.Host, smtpConfig.Port, MailKit.Security.SecureSocketOptions.None);
+                await client.SendAsync(email);
+                await client.DisconnectAsync(true);
+                
+                Log.Information("Email alert sent successfully for pair {PairName}", pairName);
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to send email alert for pair {PairName} after 3 retries", pairName);
+        }
+    }
+}

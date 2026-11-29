@@ -1,4 +1,8 @@
 <Solution>
-  <Project Path="Warden.Tests/Warden.Tests.csproj" Id="406f3531-8f6b-4f0c-abe7-28ead4de3b44" />
-  <Project Path="Warden/Warden.csproj" />
+  <Folder Name="/src/">
+    <Project Path="src/Warden/Warden.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Warden.Tests/Warden.Tests.csproj" Id="406f3531-8f6b-4f0c-abe7-28ead4de3b44" />
+  </Folder>
 </Solution>
