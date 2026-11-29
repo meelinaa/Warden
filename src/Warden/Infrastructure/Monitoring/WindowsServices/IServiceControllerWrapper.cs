@@ -1,7 +1,9 @@
+using System.Runtime.Versioning;
 using System.ServiceProcess;
 
 namespace Warden.Infrastructure.Monitoring.WindowsServices;
 
+[SupportedOSPlatform("windows")]
 public interface IServiceControllerWrapper : IDisposable
 {
     ServiceControllerStatus Status { get; }

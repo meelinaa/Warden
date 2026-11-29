@@ -83,7 +83,7 @@ Warden is driven by `appsettings.json`:
 | `Ping` | `HealthCheckUrl` | Only checks the URL |
 | `None` | – | Nothing. Only allowed for the fallback. |
 
-For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional check.
+For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional check. Warden also runs on Linux, but `WindowsService` is only available on Windows.
 
 **Warden checks the configuration when it starts.** If something is wrong, for example a misspelled setting, it does not start, and the log says what has to be corrected. Each service and each container can only be used once in all pairs. Otherwise, a healthy pair could stop a fallback that another pair needs.
 
@@ -200,7 +200,7 @@ Example response:
 ## 🔒 Security Considerations
 
 - **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It is intended exclusively for internal monitoring dashboards within a secured network.
-- **Docker Socket:** Warden accesses the local `docker_engine` pipe. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
+- **Docker Socket:** Warden accesses the local Docker, through the `docker_engine` pipe on Windows and `/var/run/docker.sock` on Linux. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
 
 ---
 

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.Versioning;
 using System.ServiceProcess;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.WindowsServices;
@@ -9,6 +10,7 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// Monitors a Windows Service's status and optionally its HTTP health check endpoint.
 /// Allows the state machine to check health, start, and stop Windows Services.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, ILogger<WindowsServiceMonitor> logger, HttpClient httpClient,
     Func<string, IServiceControllerWrapper>? controllerFactory = null, TimeProvider? timeProvider = null) : IMonitorTarget
 {

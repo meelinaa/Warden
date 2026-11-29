@@ -4,7 +4,7 @@ namespace Warden.Tests.Application.Configuration;
 
 public class MonitorSettingsValidatorTests
 {
-    private readonly MonitorSettingsValidator _sut = new();
+    private readonly MonitorSettingsValidator _sut = new(isWindows: true);
 
     private static MonitorTargetConfig WindowsService(string name) => new() { Type = "WindowsService", ServiceName = name };
 
@@ -126,6 +126,27 @@ public class MonitorSettingsValidatorTests
 
         // Assert
         Assert.Equal([$"Pair 'OrderService', Main: The type '{type}' is unknown. Valid types: WindowsService, Docker, Ping, None."], errors);
+    }
+
+    // [E]RROR: Windows services do not exist on Linux. Docker and the other types work there as well.
+    [Fact]
+    public void Validate_ReportsWindowsServices_OnLinux()
+    {
+        // Arrange
+        var windowsPair = CreatePair();
+        var dockerPair = new MonitorPairConfig { Name = "Shop", Main = Container("shop-main"), Fallback = new MonitorTargetConfig { Type = "None" } };
+        var settings = new MonitorSettings { MonitorPairs = [windowsPair, dockerPair] };
+
+        // Act
+        var errors = new MonitorSettingsValidator(isWindows: false).Validate(null, settings).Failures;
+
+        // Assert
+        Assert.Equal(
+            [
+                "Pair 'OrderService', Main: The type WindowsService is only available on Windows.",
+                "Pair 'OrderService', Fallback: The type WindowsService is only available on Windows."
+            ],
+            errors);
     }
 
     // [B]OUNDARY: Upper and lower case do not matter for types

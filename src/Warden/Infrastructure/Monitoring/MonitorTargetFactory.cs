@@ -22,6 +22,8 @@ public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient do
         switch (config.GetTargetType())
         {
             case MonitorTargetType.WindowsService:
+                if (!OperatingSystem.IsWindows())
+                    throw new PlatformNotSupportedException("The type WindowsService is only available on Windows.");
                 return new WindowsServiceMonitor(config.ServiceName, config.HealthCheckUrl, loggerFactory.CreateLogger<WindowsServiceMonitor>(), httpClient);
 
             case MonitorTargetType.Docker:

@@ -1,7 +1,9 @@
-﻿using System.ServiceProcess;
+﻿using System.Runtime.Versioning;
+using System.ServiceProcess;
 
 namespace Warden.Infrastructure.Monitoring.WindowsServices;
 
+[SupportedOSPlatform("windows")]
 public class ServiceControllerWrapper(string serviceName) : IServiceControllerWrapper
 {
     private readonly ServiceController _controller = new ServiceController(serviceName);

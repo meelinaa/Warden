@@ -7,7 +7,7 @@ namespace Warden.Application.Configuration;
 /// Checks the settings when Warden starts. A mistake stops the start with a clear message,
 /// so it is not only noticed during an outage. All mistakes are reported together.
 /// </summary>
-public class MonitorSettingsValidator : IValidateOptions<MonitorSettings>
+public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<MonitorSettings>
 {
     private const int MaxIntervalSeconds = 24 * 60 * 60;
 
@@ -18,7 +18,7 @@ public class MonitorSettingsValidator : IValidateOptions<MonitorSettings>
         List<string> errors =
         [
             .. CheckGeneralSettings(settings),
-            .. pairs.SelectMany(CheckPair),
+            .. pairs.SelectMany((pair, index) => CheckPair(pair, index, isWindows)),
             .. FindDuplicateNames(pairs),
             // Windows ignores the case of service names, but Docker distinguishes the case of container names.
             .. FindDuplicateTargets(pairs, MonitorTargetType.WindowsService, target => target.ServiceName, StringComparer.OrdinalIgnoreCase),
@@ -48,7 +48,7 @@ public class MonitorSettingsValidator : IValidateOptions<MonitorSettings>
             yield return $"Smtp: ToEmail '{smtp.ToEmail}' is not a valid email address.";
     }
 
-    private static IEnumerable<string> CheckPair(MonitorPairConfig pair, int index)
+    private static IEnumerable<string> CheckPair(MonitorPairConfig pair, int index, bool isWindows)
     {
         string label = GetLabel(pair, index);
 
@@ -71,18 +71,20 @@ public class MonitorSettingsValidator : IValidateOptions<MonitorSettings>
         if (pair.Main.GetTargetType() == MonitorTargetType.None)
             yield return $"{label}, Main: The type None is only allowed for the fallback.";
 
-        foreach (string error in CheckTarget(pair.Main, $"{label}, Main").Concat(CheckTarget(pair.Fallback, $"{label}, Fallback")))
+        foreach (string error in CheckTarget(pair.Main, $"{label}, Main", isWindows).Concat(CheckTarget(pair.Fallback, $"{label}, Fallback", isWindows)))
             yield return error;
     }
 
-    private static IEnumerable<string> CheckTarget(MonitorTargetConfig target, string label)
+    private static IEnumerable<string> CheckTarget(MonitorTargetConfig target, string label, bool isWindows)
     {
         MonitorTargetType? type = target.GetTargetType();
 
         if (type is null)
             yield return $"{label}: The type '{target.Type}' is unknown. Valid types: {string.Join(", ", Enum.GetNames<MonitorTargetType>())}.";
 
-        if (type == MonitorTargetType.WindowsService && string.IsNullOrWhiteSpace(target.ServiceName))
+        if (type == MonitorTargetType.WindowsService && !isWindows)
+            yield return $"{label}: The type WindowsService is only available on Windows.";
+        else if (type == MonitorTargetType.WindowsService && string.IsNullOrWhiteSpace(target.ServiceName))
             yield return $"{label}: ServiceName is missing.";
 
         if (type == MonitorTargetType.Docker && string.IsNullOrWhiteSpace(target.ContainerName))

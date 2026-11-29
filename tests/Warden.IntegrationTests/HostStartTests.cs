@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Docker.DotNet;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -37,6 +38,20 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(TimeSpan.FromMinutes(3), options.ShutdownTimeout);
+    }
+
+    // [R]IGHT: Docker has a different address on Windows and Linux
+    [Fact]
+    public void DockerClient_UsesAddressOfOperatingSystem()
+    {
+        // Arrange
+        var expected = OperatingSystem.IsWindows() ? "npipe://./pipe/docker_engine" : "unix:/var/run/docker.sock";
+
+        // Act
+        var client = factory.Services.GetRequiredService<IDockerClient>();
+
+        // Assert
+        Assert.Equal(new Uri(expected), client.Configuration.EndpointBaseUri);
     }
 
     // [R]IGHT: The host also starts the worker. Without it, the API would answer, but nothing would be monitored.

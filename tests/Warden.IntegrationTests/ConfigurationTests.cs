@@ -22,7 +22,7 @@ public class ConfigurationTests
         var settings = section.Get<MonitorSettings>(options => options.ErrorOnUnknownConfiguration = true)!;
 
         // Act
-        var result = new MonitorSettingsValidator().Validate(null, settings);
+        var result = new MonitorSettingsValidator(isWindows: true).Validate(null, settings);
 
         // Assert
         Assert.Equal(["OrderService", "GooglePing"], settings.MonitorPairs.Select(pair => pair.Name));

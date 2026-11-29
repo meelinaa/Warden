@@ -46,6 +46,14 @@ public class WindowsServiceMonitorTests
             _time.Advance(TimeSpan.FromMilliseconds(500));
     }
 
+    // [I]NVERSE: Warden can also start and stop Windows services, not only check them
+    [Fact]
+    public void IsObserveOnly_IsFalse()
+    {
+        // Act & Assert
+        Assert.False(((IMonitorTarget)_sut).IsObserveOnly);
+    }
+
     // [R]IGHT: Every Windows status is translated. An unknown status must not be treated as harmless.
     [Theory]
     [InlineData(ServiceControllerStatus.Running, HealthStatus.Running)]

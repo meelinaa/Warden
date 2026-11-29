@@ -2,6 +2,7 @@ using Docker.DotNet;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Warden.Application.Configuration;
+using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
 
@@ -27,18 +28,22 @@ public class MonitorTargetFactoryTests
         _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object);
     }
 
-    // [R]IGHT: Happy Path for Windows
+    // [R]IGHT: Happy Path for Windows. Other operating systems have no Windows services, so they report a clear error.
     [Fact]
-    public void Create_ReturnsWindowsServiceMonitor_ForWindowsType()
+    public void Create_ReturnsWindowsServiceMonitor_OnlyOnWindows()
     {
         // Arrange
         var config = new MonitorTargetConfig { Type = "windowsservice", ServiceName = "Spooler" };
 
         // Act
-        var result = _sut.Create(config);
+        IMonitorTarget? target = null;
+        var ex = Record.Exception(() => target = _sut.Create(config));
 
         // Assert
-        Assert.IsType<WindowsServiceMonitor>(result);
+        if (OperatingSystem.IsWindows())
+            Assert.IsType<WindowsServiceMonitor>(target);
+        else
+            Assert.Contains("only available on Windows", Assert.IsType<PlatformNotSupportedException>(ex).Message);
     }
 
     // [R]IGHT: Happy Path for Docker
@@ -85,7 +90,6 @@ public class MonitorTargetFactoryTests
 
     // [R]IGHT: Warden only controls Windows services and Docker containers, it can only check the other types
     [Theory]
-    [InlineData("WindowsService", false)]
     [InlineData("Docker", false)]
     [InlineData("Ping", true)]
     [InlineData("None", true)]

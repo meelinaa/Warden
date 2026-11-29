@@ -15,22 +15,12 @@ builder.Services.AddSerilog(config =>
           .WriteTo.Console();
 });
 
-string dockerConfigurationPath;
-
-#if WINDOWS
-    dockerConfigurationPath = "npipe://./pipe/docker_engine";
-#elif LINUX
-    dockerConfigurationPath = "unix:///var/run/docker.sock";
-#else
-    dockerConfigurationPath = "npipe://./pipe/docker_engine";
-#endif
-
-DockerClient client = new DockerClientConfiguration(new Uri(dockerConfigurationPath)).CreateClient();
-builder.Services.AddSingleton<IDockerClient>(client);
+// Uses the local Docker: a named pipe on Windows and a Unix socket on Linux.
+builder.Services.AddSingleton<IDockerClient>(_ => new DockerClientConfiguration().CreateClient());
 
 // Warden does not start with a wrong configuration. Without ErrorOnUnknownConfiguration, a typo in the name of a setting
 // would have no effect, and a value that cannot be read would even remove the whole pair without a message.
-builder.Services.AddSingleton<IValidateOptions<MonitorSettings>, MonitorSettingsValidator>();
+builder.Services.AddSingleton<IValidateOptions<MonitorSettings>>(new MonitorSettingsValidator(OperatingSystem.IsWindows()));
 builder.Services.AddOptions<MonitorSettings>()
     .Bind(builder.Configuration.GetSection("MonitorSettings"), options => options.ErrorOnUnknownConfiguration = true)
     .ValidateOnStart();
