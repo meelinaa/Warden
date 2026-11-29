@@ -15,6 +15,11 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     public HealthStatus StatusAfterStart { get; set; } = HealthStatus.Running;
 
     /// <summary>
+    /// The status after a successful stop. Use Crashed for a container that does not exist.
+    /// </summary>
+    public HealthStatus StatusAfterStop { get; set; } = HealthStatus.Stopped;
+
+    /// <summary>
     /// If set, every start fails with this error.
     /// </summary>
     public Exception? StartError { get; set; }
@@ -45,7 +50,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
         if (StopError is not null)
             return Task.FromException(StopError);
 
-        Status = HealthStatus.Stopped;
+        Status = StatusAfterStop;
         return Task.CompletedTask;
     }
 

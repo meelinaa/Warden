@@ -35,10 +35,48 @@ public class PairStateMachineParallelTests : PairSimulation
         Assert.Equal(0, _main.Stops);
     }
 
-    // [I]NVERSE: Only a fallback that is certainly running is stopped
+    // [E]RROR: An unhealthy fallback may be running as well. As this is not certain, it is stopped without an alert.
+    [Fact]
+    public async Task UnhealthyFallback_IsStoppedWithoutAlert_OnceMainServiceIsStable()
+    {
+        // Arrange
+        _fallback.Status = HealthStatus.Crashed;
+        var machine = await CreateHealthyPairAsync(Policy);
+
+        // Act
+        var stops = await RecordStopsAsync(machine, _fallback, untilSecond: 100);
+
+        // Assert
+        Assert.Equal([5], stops);
+        Assert.Equal(HealthStatus.Stopped, _fallback.Status);
+        Assert.Empty(_fallbackStops);
+    }
+
+    // [B]OUNDARY: If stopping does not change anything, for example because the container does not exist, or if it fails,
+    // Warden only repeats it with growing pauses. The fallback is probably not running, so this is no reason for an alert.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnhealthyFallback_CausesNoAlerts_WhenStoppingDoesNotHelp(bool stopFails)
+    {
+        // Arrange
+        _fallback.Status = HealthStatus.Crashed;
+        _fallback.StatusAfterStop = HealthStatus.Crashed;
+        _fallback.StopError = stopFails ? new Exception("service does not exist") : null;
+        var machine = await CreateHealthyPairAsync(Policy with { RecoveryThreshold = 1 });
+
+        // Act
+        var stops = await RecordStopsAsync(machine, _fallback, untilSecond: 200);
+
+        // Assert
+        Assert.Equal([0, 5, 10, 20, 40, 80, 140, 200], stops);
+        Assert.Empty(_fallbackStops);
+        Assert.Empty(_failedFallbackStops);
+    }
+
+    // [I]NVERSE: A fallback that is not running is left alone, and so is one that is still changing its status
     [Theory]
     [InlineData(HealthStatus.Stopped)]
-    [InlineData(HealthStatus.Crashed)]
     [InlineData(HealthStatus.StartPending)]
     [InlineData(HealthStatus.StopPending)]
     public async Task OtherFallback_IsLeftAlone(HealthStatus fallbackStatus)
@@ -99,16 +137,9 @@ public class PairStateMachineParallelTests : PairSimulation
         _fallback.Status = HealthStatus.Running;
         _fallback.StopError = new Exception("access denied");
         var machine = await CreateHealthyPairAsync(Policy with { RecoveryThreshold = 1 });
-        var attempts = new List<double>();
 
         // Act
-        while (Elapsed <= TimeSpan.FromSeconds(140))
-        {
-            var (stopsBefore, secondsSinceStart) = (_fallback.Stops, Elapsed.TotalSeconds);
-            await TickAsync(machine);
-            if (_fallback.Stops > stopsBefore)
-                attempts.Add(secondsSinceStart);
-        }
+        var attempts = await RecordStopsAsync(machine, _fallback, untilSecond: 140);
         var stopsReportedBefore = _fallbackStops.Count;
         _fallback.StopError = null;
         await TickAsync(machine, times: 20);

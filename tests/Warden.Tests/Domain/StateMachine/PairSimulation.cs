@@ -71,19 +71,28 @@ public abstract class PairSimulation
     /// <summary>
     /// Performs ticks until the given time and returns when the target was started, in seconds since the beginning.
     /// </summary>
-    protected async Task<List<double>> RecordStartsAsync(PairStateMachine machine, FakeMonitorTarget target, double untilSecond)
+    protected Task<List<double>> RecordStartsAsync(PairStateMachine machine, FakeMonitorTarget target, double untilSecond)
+        => RecordCallsAsync(machine, () => target.Starts, untilSecond);
+
+    /// <summary>
+    /// Performs ticks until the given time and returns when the target was stopped, in seconds since the beginning.
+    /// </summary>
+    protected Task<List<double>> RecordStopsAsync(PairStateMachine machine, FakeMonitorTarget target, double untilSecond)
+        => RecordCallsAsync(machine, () => target.Stops, untilSecond);
+
+    private async Task<List<double>> RecordCallsAsync(PairStateMachine machine, Func<int> getCalls, double untilSecond)
     {
-        var starts = new List<double>();
+        var seconds = new List<double>();
 
         while (Elapsed.TotalSeconds <= untilSecond)
         {
-            var (startsBefore, second) = (target.Starts, Elapsed.TotalSeconds);
+            var (callsBefore, second) = (getCalls(), Elapsed.TotalSeconds);
             await TickAsync(machine);
-            if (target.Starts > startsBefore)
-                starts.Add(second);
+            if (getCalls() > callsBefore)
+                seconds.Add(second);
         }
 
-        return starts;
+        return seconds;
     }
 
     private static Func<PairStateMachine, string, Task> Record(List<string> messages)

@@ -121,12 +121,16 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             await OnStoppedAsync($"The fallback for {pairName} is no longer running.");
         }
 
-        // After a failed stop, the fallback may still be running even if its check fails.
-        bool mayBeRunning = _stopFailed || status is HealthStatus.Running or HealthStatus.Paused;
-        if (!mayBeRunning || target.IsObserveOnly || !_stops.IsDue)
+        // A crashed fallback may also be running, but this is not certain. For example, its container may not exist.
+        // Warden tries to stop it as well, but without an alert. After a failed stop, it is more likely to be running.
+        bool isProbablyRunning = _stopFailed || status is HealthStatus.Running or HealthStatus.Paused;
+        if (!isProbablyRunning && status != HealthStatus.Crashed || target.IsObserveOnly || !_stops.IsDue)
             return;
 
         Exception? error = await TryStopAsync();
+        if (!isProbablyRunning)
+            return;
+
         if (error is not null)
         {
             await ReportStopFailureAsync(error);
