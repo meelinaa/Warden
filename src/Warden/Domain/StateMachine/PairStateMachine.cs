@@ -79,8 +79,7 @@ public class PairStateMachine
                 }
                 catch (Exception ex)
                 {
-                    if (OnOperationFailedAsync != null)
-                        await OnOperationFailedAsync.Invoke(this, $"Failed to stop fallback target for '{Name}' after recovery: {ex.Message}");
+                    await ReportOperationFailedAsync($"Failed to stop fallback target for '{Name}' after recovery: {ex.Message}");
                 }
             })
             .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
@@ -106,8 +105,7 @@ public class PairStateMachine
                 }
                 catch (Exception ex)
                 {
-                    if (OnOperationFailedAsync != null)
-                        await OnOperationFailedAsync.Invoke(this, $"Failed to stop main target for '{Name}': {ex.Message}");
+                    await ReportOperationFailedAsync($"Failed to stop main target for '{Name}': {ex.Message}");
                 }
                 await _fallbackTarget.StartAsync();
             })
@@ -141,10 +139,10 @@ public class PairStateMachine
     /// </summary>
     public async Task TickAsync(CancellationToken ct)
     {
-        HealthStatus status = await _mainTarget.CheckHealthAsync(ct);
+        HealthStatus status = await CheckAsync(_mainTarget, "main", ct);
         LastMainHealth = status;
 
-        HealthStatus fallbackStatus = await _fallbackTarget.CheckHealthAsync(ct);
+        HealthStatus fallbackStatus = await CheckAsync(_fallbackTarget, "fallback", ct);
         LastFallbackHealth = fallbackStatus;
 
         // Safety net: results from the moment Warden is stopping must never cause a failover.
@@ -161,6 +159,22 @@ public class PairStateMachine
             case HealthStatus.Crashed:
                 await HandleFailedCheckAsync();
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Checks a target. A check that throws counts as failed, so a faulty check can never block a failover.
+    /// </summary>
+    private async Task<HealthStatus> CheckAsync(IMonitorTarget target, string role, CancellationToken ct)
+    {
+        try
+        {
+            return await target.CheckHealthAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            await ReportOperationFailedAsync($"Health check of the {role} target for '{Name}' failed: {ex.Message}");
+            return HealthStatus.Crashed;
         }
     }
 
@@ -191,5 +205,11 @@ public class PairStateMachine
 
         if (_mainChecks.Failures >= _failureThreshold && _machine.CanFire(PairTrigger.DegradedThresholdReached))
             await _machine.FireAsync(PairTrigger.DegradedThresholdReached);
+    }
+
+    private async Task ReportOperationFailedAsync(string message)
+    {
+        if (OnOperationFailedAsync != null)
+            await OnOperationFailedAsync.Invoke(this, message);
     }
 }

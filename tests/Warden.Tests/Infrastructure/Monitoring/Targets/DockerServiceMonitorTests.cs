@@ -2,6 +2,7 @@ using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
 using Moq;
+using System.Net;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
 
@@ -88,18 +89,28 @@ public class DockerServiceMonitorTests
         Assert.Equal(HealthStatus.Stopped, result);
     }
 
-    // [E]RROR: Exception thrown during inspect returns/throws Exception (Wait, CheckHealthAsync catches and throws a wrapped Exception)
-    [Fact]
-    public async Task CheckHealthAsync_ThrowsException_OnDockerClientException()
+    public static TheoryData<Exception> DockerErrors => new()
+    {
+        new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container: test-container"),
+        new DockerApiException(HttpStatusCode.InternalServerError, "server error"),
+        new TimeoutException("Docker daemon is not reachable")
+    };
+
+    // [E]RROR: A missing container or an unreachable Docker daemon is a failed check, not an exception
+    [Theory]
+    [MemberData(nameof(DockerErrors), DisableDiscoveryEnumeration = true)]
+    public async Task CheckHealthAsync_ReturnsCrashed_OnDockerError(Exception error)
     {
         // Arrange
         _containerOpsMock
             .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Exception("Docker daemon offline"));
+            .ThrowsAsync(error);
 
-        // Act & Assert
-        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.CheckHealthAsync(CancellationToken.None));
-        Assert.Contains("Error checking health of container", ex.Message);
+        // Act
+        var result = await _sut.CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(HealthStatus.Crashed, result);
     }
 
     // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check

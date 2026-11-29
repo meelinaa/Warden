@@ -268,6 +268,51 @@ public class PairStateMachineTests
         Assert.Throws<ArgumentOutOfRangeException>(() => CreateMachine(failureThreshold, recoveryThreshold));
     }
 
+    // [E]RROR: A check that throws counts as failed, so a faulty monitor cannot block the failover
+    [Fact]
+    public async Task TickAsync_WhenMainCheckThrows_CountsAsFailedCheck()
+    {
+        // Arrange
+        var sut = CreateMachine(failureThreshold: 2, recoveryThreshold: 1);
+        await sut.FireAsync(PairTrigger.Initialized);
+        _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("no such container"));
+        var messages = new List<string>();
+        sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+
+        // Act
+        await sut.TickAsync(CancellationToken.None);
+        var stateAfterFirstCheck = sut.CurrentState;
+        await sut.TickAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(PairState.Degraded, stateAfterFirstCheck);
+        Assert.Equal(PairState.FallbackActive, sut.CurrentState);
+        Assert.Equal(HealthStatus.Crashed, sut.LastMainHealth);
+        Assert.All(messages, m => Assert.Contains("main target for 'TestPair' failed: no such container", m));
+        Assert.Equal(2, messages.Count);
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [E]RROR: An error in the check of the fallback must not hide a failure of the main target
+    [Fact]
+    public async Task TickAsync_WhenFallbackCheckThrows_StillFailsOver()
+    {
+        // Arrange
+        await _sut.FireAsync(PairTrigger.Initialized);
+        _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("daemon offline"));
+        var messages = new List<string>();
+        _sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+
+        // Act
+        await TickAsync(_sut, HealthStatus.Crashed);
+
+        // Assert
+        Assert.Equal(PairState.FallbackActive, _sut.CurrentState);
+        Assert.Equal(HealthStatus.Crashed, _sut.LastFallbackHealth);
+        Assert.Contains("fallback target for 'TestPair' failed: daemon offline", Assert.Single(messages));
+        _fallbackTargetMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     // [E]RROR: If Warden is stopped during the checks, their results must never cause a failover
     [Fact]
     public async Task TickAsync_WhenCancelledDuringChecks_ThrowsAndDoesNotFailOver()

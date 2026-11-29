@@ -82,6 +82,8 @@ Warden is driven by `appsettings.json`:
 
 With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
 
+Errors during a check also count as failed checks, for example if a container is missing or Docker cannot be reached. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
+
 ---
 
 ## 🐳 Local Development (MailHog)

@@ -42,8 +42,9 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         }
         catch (Exception ex)
         {
+            // For example, the container does not exist or Docker cannot be reached.
             _logger.LogError(ex, "Error checking health of container {ContainerName}", _containerName);
-            throw new Exception($"Error checking health of container {_containerName}: {ex.Message}", ex);
+            return HealthStatus.Crashed;
         }
     }       
 
