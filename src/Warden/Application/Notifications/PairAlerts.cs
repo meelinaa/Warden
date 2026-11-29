@@ -60,10 +60,10 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     /// </summary>
     public async Task FlushAsync(TimeSpan limit)
     {
+        EndRetryPause();
+
         if (_collectedAlerts.Count > 0)
             SendSummary();
-
-        EndRetryPause();
 
         try
         {
@@ -124,6 +124,10 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     /// </summary>
     private void SendEmail(string subject, string message)
     {
+        // The mail server may be available again, so the previous emails should not have to wait.
+        // This must come first. Otherwise, it could also end the pause of the new email, if that fails very quickly.
+        EndRetryPause();
+
         string text = $"{message}{Environment.NewLine}{Environment.NewLine}Time: {timeProvider.GetLocalNow():yyyy-MM-dd HH:mm:ss zzz}";
         long createdAt = timeProvider.GetTimestamp();
 
@@ -133,8 +137,6 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
             await previousEmails; // Never fails, because all errors are logged.
             await SendWithRetriesAsync(subject, text, createdAt);
         });
-
-        EndRetryPause(); // The mail server may be available again, so the new email should not have to wait.
     }
 
     /// <summary>
