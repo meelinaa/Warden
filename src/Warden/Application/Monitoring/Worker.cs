@@ -74,7 +74,7 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         IMonitorTarget fallbackTarget = targetFactory.Create(pair.Fallback);
         PairAlerts alerts = CreateAlerts(pair.Name);
         PairStateMachine stateMachine = CreatePair(pair, mainTarget, fallbackTarget, alerts);
-        
+
         pairManager.Register(pair.Name, stateMachine);
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
         while (!ct.IsCancellationRequested)

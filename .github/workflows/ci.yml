@@ -62,6 +62,12 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      - name: Restore Dependencies
+        run: dotnet restore Warden.slnx
+
+      - name: Check Formatting
+        run: dotnet format Warden.slnx --verify-no-changes --no-restore
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest
