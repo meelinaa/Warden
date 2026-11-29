@@ -1,0 +1,66 @@
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Warden.Application.Configuration;
+
+namespace Warden.IntegrationTests;
+
+/// <summary>
+/// Tests that Warden does not start with a wrong configuration. No real service is ever monitored:
+/// The base factory removes all configured pairs, and the host stops before the worker starts.
+/// </summary>
+public class ConfigurationTests
+{
+    // [R]IGHT: The example configuration that is delivered with Warden is valid. It is only checked here, not used.
+    [Fact]
+    public void DeliveredConfiguration_IsValid()
+    {
+        // Arrange
+        using var factory = new WardenApplicationFactory();
+        var section = factory.Services.GetRequiredService<IConfiguration>().GetSection("MonitorSettings");
+        var settings = section.Get<MonitorSettings>(options => options.ErrorOnUnknownConfiguration = true)!;
+
+        // Act
+        var result = new MonitorSettingsValidator().Validate(null, settings);
+
+        // Assert
+        Assert.Equal(["OrderService", "GooglePing"], settings.MonitorPairs.Select(pair => pair.Name));
+        Assert.Null(result.FailureMessage);
+    }
+
+    // [E]RROR: The settings are checked at the start, not only when they are used
+    [Fact]
+    public void Host_DoesNotStart_WhenSettingsAreInvalid()
+    {
+        // Arrange
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig { Name = "Broken" }))));
+
+        // Act
+        var ex = Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
+
+        // Assert
+        Assert.Contains("Pair 'Broken', Main: The type '' is unknown", ex.Message);
+    }
+
+    // [E]RROR: A typo in a setting would have no effect. A value that cannot be read would even remove the whole pair without a message.
+    [Theory]
+    [InlineData("MonitorSettings:AlertCooldown", "5", "'AlertCooldown'")]
+    [InlineData("MonitorSettings:MonitorPairs:0:AutomaticRecvery", "false", "'AutomaticRecvery'")]
+    [InlineData("MonitorSettings:MonitorPairs:0:HealthCheckIntervalSeconds", "5s", "'5s'")]
+    [InlineData("MonitorSettings:MonitorPairs:0:AutomaticRecovery", "no", "'no'")]
+    public void Host_DoesNotStart_WhenSettingCannotBeRead(string key, string value, string expectedText)
+    {
+        // Arrange
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.UseSetting(key, value));
+
+        // Act
+        var ex = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+
+        // Assert
+        Assert.Contains(expectedText, ex.ToString());
+    }
+}

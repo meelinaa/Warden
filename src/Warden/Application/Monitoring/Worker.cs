@@ -29,6 +29,9 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         _logger.LogInformation("Worker service is starting.");
         _logger.LogInformation("---------------------------------------------\n");
         List<MonitorPairConfig> pairs = options.Value.MonitorPairs;
+        if (pairs.Count == 0)
+            _logger.LogWarning("No pairs are configured, so nothing is monitored. Check MonitorPairs in the configuration.");
+
         IEnumerable<Task> tasks = pairs.Select(pair => MonitorPairAsync(pair, stoppingToken));
         await Task.WhenAll(tasks);
     }

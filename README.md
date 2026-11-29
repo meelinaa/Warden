@@ -76,7 +76,16 @@ Warden is driven by `appsettings.json`:
 }
 ```
 
-**Supported `Type` values:** `WindowsService`, `Docker`, `Ping`, `None`
+| `Type` | Required setting | What Warden does |
+|--------|------------------|------------------|
+| `WindowsService` | `ServiceName` | Checks, starts and stops the service |
+| `Docker` | `ContainerName` | Checks, starts and stops the container |
+| `Ping` | `HealthCheckUrl` | Only checks the URL |
+| `None` | – | Nothing. Only allowed for the fallback. |
+
+For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional check.
+
+**Warden checks the configuration when it starts.** If something is wrong, for example a misspelled setting, it does not start, and the log says what has to be corrected. Each service and each container can only be used once in all pairs. Otherwise, a healthy pair could stop a fallback that another pair needs.
 
 | Setting (for all pairs) | Default | Meaning |
 |-------------------------|---------|---------|
@@ -196,9 +205,14 @@ Example response:
 
 ## 🔍 Troubleshooting
 
+### Warden does not start
+
+- If the configuration is wrong, the log contains all mistakes, for example `Pair 'OrderService', Main: ServiceName is missing.`
+- For misspelled settings and unreadable values (e.g. `"5s"` instead of `5`), the setting is named in the first lines of the error
+
 ### Warden starts but no health checks run
 
-- Check `appsettings.json` – `MonitorPairs` must not be empty
+- Check `appsettings.json` – if `MonitorPairs` is empty, Warden logs a warning and monitors nothing
 - Verify the configured `ServiceName` / container name exists on the host
 - Check logs for `"Starting monitoring loop for pair: {PairName}"` – if missing, the pair was not initialized
 

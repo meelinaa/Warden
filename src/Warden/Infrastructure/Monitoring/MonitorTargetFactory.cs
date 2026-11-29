@@ -19,26 +19,24 @@ public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient do
     {
         HttpClient httpClient = httpClientFactory.CreateClient();
 
-        if (config.Type.Contains("windows", StringComparison.OrdinalIgnoreCase))
+        switch (config.GetTargetType())
         {
-            return new WindowsServiceMonitor(config.ServiceName, config.HealthCheckUrl, loggerFactory.CreateLogger<WindowsServiceMonitor>(), httpClient);
-        }
-        if (config.Type.Contains("docker", StringComparison.OrdinalIgnoreCase))
-        {
-            return new DockerServiceMonitor(dockerClient, config.ContainerName, config.HealthCheckUrl, loggerFactory.CreateLogger<DockerServiceMonitor>(), httpClient);
-        }
+            case MonitorTargetType.WindowsService:
+                return new WindowsServiceMonitor(config.ServiceName, config.HealthCheckUrl, loggerFactory.CreateLogger<WindowsServiceMonitor>(), httpClient);
 
-        if (config.Type.Equals("ping", StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrWhiteSpace(config.HealthCheckUrl))
-                throw new ArgumentException("HealthCheckUrl is required for Ping monitor.");
-            return new HttpPingMonitor(config.HealthCheckUrl, loggerFactory.CreateLogger<HttpPingMonitor>(), httpClient);
-        }
-        if (config.Type.Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            return new NoOpMonitor();
-        }
+            case MonitorTargetType.Docker:
+                return new DockerServiceMonitor(dockerClient, config.ContainerName, config.HealthCheckUrl, loggerFactory.CreateLogger<DockerServiceMonitor>(), httpClient);
 
-        throw new NotSupportedException($"Target type '{config.Type}' is not supported.");
+            case MonitorTargetType.Ping:
+                if (string.IsNullOrWhiteSpace(config.HealthCheckUrl))
+                    throw new ArgumentException("HealthCheckUrl is required for Ping monitor.");
+                return new HttpPingMonitor(config.HealthCheckUrl, loggerFactory.CreateLogger<HttpPingMonitor>(), httpClient);
+
+            case MonitorTargetType.None:
+                return new NoOpMonitor();
+
+            default:
+                throw new NotSupportedException($"Target type '{config.Type}' is not supported.");
+        }
     }
 }

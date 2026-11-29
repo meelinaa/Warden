@@ -366,6 +366,23 @@ public class WorkerTests
         mainMock.Verify(m => m.StopAsync(It.Is<CancellationToken>(ct => !ct.CanBeCanceled)), Times.Once);
     }
 
+    // [B]OUNDARY: Without pairs, Warden is running but monitors nothing. This must not go unnoticed.
+    [Fact]
+    public async Task ExecuteAsync_LogsWarning_WhenNoPairsAreConfigured()
+    {
+        // Arrange
+        _optionsMock.Object.Value.MonitorPairs.Clear();
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object);
+
+        // Act
+        await sut.StartAsync(CancellationToken.None);
+        await sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Contains("No pairs are configured", Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning).Message);
+    }
+
     // [E]RROR: A pair that cannot be monitored is reported at once, the other pairs keep running
     [Fact]
     public async Task ExecuteAsync_ReportsInvalidPairImmediately_AndKeepsMonitoringOthers()

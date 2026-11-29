@@ -1,4 +1,5 @@
 using Docker.DotNet;
+using Microsoft.Extensions.Options;
 using Scalar.AspNetCore;
 using Serilog;
 using Warden.Application.Configuration;
@@ -27,13 +28,19 @@ string dockerConfigurationPath;
 DockerClient client = new DockerClientConfiguration(new Uri(dockerConfigurationPath)).CreateClient();
 builder.Services.AddSingleton<IDockerClient>(client);
 
-builder.Services.Configure<MonitorSettings>(builder.Configuration.GetSection("MonitorSettings"));
+// Warden does not start with a wrong configuration. Without ErrorOnUnknownConfiguration, a typo in the name of a setting
+// would have no effect, and a value that cannot be read would even remove the whole pair without a message.
+builder.Services.AddSingleton<IValidateOptions<MonitorSettings>, MonitorSettingsValidator>();
+builder.Services.AddOptions<MonitorSettings>()
+    .Bind(builder.Configuration.GetSection("MonitorSettings"), options => options.ErrorOnUnknownConfiguration = true)
+    .ValidateOnStart();
+
 builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
 builder.Services.AddSingleton<IEmailNotifier, SmtpEmailNotifier>();
 
 // Configure default HttpClient with a timeout for health checks
-builder.Services.AddHttpClient(Microsoft.Extensions.Options.Options.DefaultName, client =>
+builder.Services.AddHttpClient(Options.DefaultName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
 });

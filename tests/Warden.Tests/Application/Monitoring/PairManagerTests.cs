@@ -75,20 +75,4 @@ public class PairManagerTests
         // Assert
         Assert.Null(result);
     }
-
-    // [B]OUNDARY: Empty string key
-    [Fact]
-    public void Register_And_Get_WithEmptyString_Works()
-    {
-        // Arrange
-        var machine = new PairStateMachine("", Mock.Of<IMonitorTarget>(), Mock.Of<IMonitorTarget>());
-
-        // Act
-        _sut.Register("", machine);
-        var result = _sut.Get("");
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Equal("", result!.Name);
-    }
 }

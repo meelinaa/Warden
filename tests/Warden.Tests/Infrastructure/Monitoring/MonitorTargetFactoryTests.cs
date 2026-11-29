@@ -32,7 +32,7 @@ public class MonitorTargetFactoryTests
     public void Create_ReturnsWindowsServiceMonitor_ForWindowsType()
     {
         // Arrange
-        var config = new MonitorTargetConfig { Type = "windows", ServiceName = "Spooler" };
+        var config = new MonitorTargetConfig { Type = "windowsservice", ServiceName = "Spooler" };
 
         // Act
         var result = _sut.Create(config);
@@ -111,6 +111,19 @@ public class MonitorTargetFactoryTests
         // Act & Assert
         var ex = Assert.Throws<ArgumentException>(() => _sut.Create(config));
         Assert.Contains("HealthCheckUrl is required", ex.Message);
+    }
+
+    // [E]RROR: Only the exact names are valid, not every name that contains "docker" or "windows"
+    [Theory]
+    [InlineData("NotDockerAtAll")]
+    [InlineData("windows")]
+    public void Create_ThrowsNotSupportedException_ForSimilarTypeName(string type)
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = type, ServiceName = "Spooler", ContainerName = "nginx" };
+
+        // Act & Assert
+        Assert.Throws<NotSupportedException>(() => _sut.Create(config));
     }
 
     // [E]RROR: Unknown type
