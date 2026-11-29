@@ -4,44 +4,49 @@ using Warden.Infrastructure.Monitoring.WindowsServices;
 namespace Warden.Tests.TestDoubles;
 
 /// <summary>
-/// In-memory Windows service. Like a real one, it changes its status in steps: every refresh leads to the next one.
+/// In-memory Windows service. Like a real one, it needs some time for each status change
+/// and only shows a new status after a refresh.
 /// </summary>
-public sealed class FakeWindowsService(ServiceControllerStatus status, params ServiceControllerStatus[] nextStatuses) : IServiceControllerWrapper
+/// <param name="nextStatus">The status to which the service is already changing, if it is.</param>
+public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatus status, ServiceControllerStatus? nextStatus = null) : IServiceControllerWrapper
 {
-    private readonly Queue<ServiceControllerStatus> _nextStatuses = new(nextStatuses);
+    private ServiceControllerStatus? _nextStatus = nextStatus;
+    private DateTimeOffset _changeStarted = time.GetUtcNow();
 
     public ServiceControllerStatus Status { get; private set; } = status;
 
     /// <summary>
-    /// If true, the service reacts to requests but never finishes them.
+    /// How long each status change takes.
     /// </summary>
-    public bool Hangs { get; init; }
+    public TimeSpan ChangeDuration { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The status after a start. With Stopped, the service fails while it is starting.
+    /// </summary>
+    public ServiceControllerStatus StatusAfterStart { get; init; } = ServiceControllerStatus.Running;
 
     /// <summary>
     /// All requests with the status in which they arrived, for example "Stop (Running)".
     /// </summary>
     public List<string> Requests { get; } = [];
 
-    public void Start() => HandleRequest("Start", ServiceControllerStatus.StartPending, ServiceControllerStatus.Running);
+    public void Start() => HandleRequest("Start", ServiceControllerStatus.StartPending, StatusAfterStart);
 
     public void Stop() => HandleRequest("Stop", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped);
 
     public void Refresh()
     {
-        if (_nextStatuses.TryDequeue(out var nextStatus))
-            Status = nextStatus;
+        if (_nextStatus is { } next && time.GetUtcNow() - _changeStarted >= ChangeDuration)
+            (Status, _nextStatus) = (next, null);
     }
 
     public void Dispose()
     {
     }
 
-    private void HandleRequest(string request, ServiceControllerStatus transition, ServiceControllerStatus result)
+    private void HandleRequest(string request, ServiceControllerStatus change, ServiceControllerStatus result)
     {
         Requests.Add($"{request} ({Status})");
-        Status = transition;
-        _nextStatuses.Clear();
-        if (!Hangs)
-            _nextStatuses.Enqueue(result);
+        (Status, _nextStatus, _changeStarted) = (change, result, time.GetUtcNow());
     }
 }
