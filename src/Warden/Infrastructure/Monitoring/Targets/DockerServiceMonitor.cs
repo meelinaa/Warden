@@ -8,13 +8,26 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// Monitors a Docker container's status and optionally its HTTP health check endpoint.
 /// Allows the state machine to check health, start, and stop Docker containers.
 /// </summary>
-public class DockerServiceMonitor(IDockerClient client, string? containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient) : IMonitorTarget
+public class DockerServiceMonitor(IDockerClient client, string? containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient,
+    TimeProvider? timeProvider = null) : IMonitorTarget
 {
+    /// <summary>
+    /// How long Docker may take to answer. For a stop, the time that the container itself may need is added.
+    /// </summary>
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a container without its own stop timeout may need to stop.
+    /// By default, Docker kills a Linux container after 10 seconds and a Windows container after 30 seconds.
+    /// </summary>
+    private static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(30);
+
     private readonly string? _containerName = containerName;
     private readonly string? _healthCheckUrl = healthCheckUrl;
     private readonly IDockerClient _client = client;
     private readonly ILogger<DockerServiceMonitor> _logger = logger;
     private readonly HttpClient _httpClient = httpClient;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc/>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
@@ -49,19 +62,18 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
     }       
 
     /// <inheritdoc/>
+    /// <remarks>Ignores <paramref name="ct"/>, because stopping Warden must not abort a start that has already begun.</remarks>
     public async Task StartAsync(CancellationToken ct)
     {
         try
         {
             _logger.LogInformation("Starting container {ContainerName}", _containerName);
-            using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10)); // 10s timeout for starting the container
-            // Intentionally not using ct here: a Warden shutdown must not abort a container start mid-operation.
-            ContainerInspectResponse inspect = await _client.Containers.InspectContainerAsync(_containerName, timeoutCts.Token);
+            ContainerInspectResponse inspect = await InspectAsync();
 
-            if (inspect.State.Status == "paused")
-                await _client.Containers.UnpauseContainerAsync(_containerName, timeoutCts.Token); // Docker refuses to start a paused container.
+            if (inspect.State.Status == "paused") // Docker refuses to start a paused container.
+                await SendAsync(token => _client.Containers.UnpauseContainerAsync(_containerName, token), RequestTimeout);
             else
-                await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), timeoutCts.Token);
+                await SendAsync(token => _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), token), RequestTimeout);
         }
         catch (Exception ex)
         {
@@ -71,18 +83,50 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
     }
 
     /// <inheritdoc/>
+    /// <remarks>Ignores <paramref name="ct"/>, because stopping Warden must not abort a stop that has already begun.</remarks>
     public async Task StopAsync(CancellationToken ct)
     {
         try
         {
             _logger.LogInformation("Stopping container {ContainerName}", _containerName);
-            using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10)); // 10s timeout for stopping the container
-            await _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), timeoutCts.Token); // Intentionally not using ct here: a Warden shutdown must not abort a container stop mid-operation.
+            ContainerInspectResponse inspect = await InspectAsync();
+
+            // Docker gives the container this time before it kills it. Warden does not change it,
+            // because a database, for example, may need more time to write its data. A negative value means no limit.
+            TimeSpan stopTimeout = inspect.Config?.StopTimeout is { } timeout && timeout >= TimeSpan.Zero ? timeout : DefaultStopTimeout;
+            await SendAsync(token => _client.Containers.StopContainerAsync(_containerName, new ContainerStopParameters(), token), stopTimeout + RequestTimeout);
+        }
+        catch (DockerContainerNotFoundException)
+        {
+            _logger.LogWarning("Container {ContainerName} does not exist, so there is nothing to stop", _containerName);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error stopping container {ContainerName}", _containerName);
             throw new Exception($"Error stopping container {_containerName}: {ex.Message}", ex);
+        }
+    }
+
+    private Task<ContainerInspectResponse> InspectAsync()
+        => SendAsync(token => _client.Containers.InspectContainerAsync(_containerName, token), RequestTimeout);
+
+    private Task SendAsync(Func<CancellationToken, Task> request, TimeSpan timeLimit)
+        => SendAsync(async token => { await request(token); return true; }, timeLimit);
+
+    /// <summary>
+    /// Sends a request to Docker and waits for the answer.
+    /// </summary>
+    /// <exception cref="TimeoutException">Docker did not answer within the time limit.</exception>
+    private async Task<T> SendAsync<T>(Func<CancellationToken, Task<T>> request, TimeSpan timeLimit)
+    {
+        using CancellationTokenSource timeoutCts = new(timeLimit, _timeProvider);
+        try
+        {
+            return await request(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
+        {
+            throw new TimeoutException($"There was no answer from Docker within {timeLimit.TotalSeconds} seconds.");
         }
     }
 }

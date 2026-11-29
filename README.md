@@ -163,7 +163,8 @@ Example response:
 
 ### Container stays in "stopping" state
 
-- Warden gives Docker 10 seconds to complete a stop. If Docker is unresponsive (e.g. daemon crash), the timeout will expire and the exception is logged.
+- A container may take as long to stop as its own stop timeout allows (`--stop-timeout`, or `stop_grace_period` in Docker Compose). Warden waits for that time plus 30 seconds, or 60 seconds in total if the container has no stop timeout of its own.
+- If Docker still has not answered by then (e.g. daemon crash), Warden logs the error and starts the fallback anyway
 - Check Docker daemon health: `docker info`
 
 ### Emails are not arriving
@@ -218,7 +219,8 @@ Example response:
 **Dedicated timeout token for Docker operations**
 - The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`
 - A Warden shutdown must not abort a running container stop – the container would be left half-stopped
-- Instead: a dedicated `CancellationTokenSource(10s)` is created per operation
+- Instead: each request to Docker has its own time limit of 30 seconds. For a stop, the container's own stop timeout is added.
+- Warden never changes that stop timeout (`WaitBeforeKillSeconds` is not set). Otherwise, Docker could kill a database before it has written its data.
 
 ---
 

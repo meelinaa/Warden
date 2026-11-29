@@ -1,6 +1,7 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using System.Net;
 using Warden.Domain.Monitoring;
@@ -14,6 +15,7 @@ public class DockerServiceMonitorTests
     private readonly Mock<IContainerOperations> _containerOpsMock;
     private readonly Mock<ILogger<DockerServiceMonitor>> _loggerMock;
     private readonly HttpClient _httpClient;
+    private readonly FakeTimeProvider _time = new();
     private readonly DockerServiceMonitor _sut;
 
     public DockerServiceMonitorTests()
@@ -26,14 +28,28 @@ public class DockerServiceMonitorTests
         _loggerMock = new Mock<ILogger<DockerServiceMonitor>>();
         _httpClient = new HttpClient(); // HealthCheckUrl will be null to bypass HTTP ping
 
-        _sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, _loggerMock.Object, _httpClient);
+        _sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, _loggerMock.Object, _httpClient, _time);
         SetupContainer("exited");
     }
 
-    private void SetupContainer(string status)
+    private void SetupContainer(string status, TimeSpan? stopTimeout = null)
         => _containerOpsMock
             .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = status } });
+            .ReturnsAsync(new ContainerInspectResponse
+            {
+                State = new ContainerState { Status = status },
+                Config = new Config { StopTimeout = stopTimeout }
+            });
+
+    /// <summary>
+    /// A Docker request without an answer. It only ends when its token is cancelled.
+    /// </summary>
+    private static Task<T> Hang<T>(CancellationToken ct)
+    {
+        var request = new TaskCompletionSource<T>();
+        ct.Register(() => request.SetCanceled(ct));
+        return request.Task;
+    }
 
     // [R]IGHT: Status "running" returns Running
     [Fact]
@@ -200,6 +216,141 @@ public class DockerServiceMonitorTests
         Assert.Contains("test-container", ex.Message);
         Assert.Contains("permission denied", ex.Message);
         Assert.IsType<DockerApiException>(ex.InnerException);
+    }
+
+    // [B]OUNDARY: Docker kills a container after its stop timeout. Warden must wait longer, or the fallback starts too early.
+    [Theory]
+    [InlineData(null, 60)] // Docker's default is 10 seconds, or 30 for Windows containers
+    [InlineData(0, 30)]
+    [InlineData(45, 75)]
+    [InlineData(-1, 60)] // Docker would wait forever
+    public async Task StopAsync_WaitsLongerThanContainerMayTakeToStop(int? stopTimeoutSeconds, int expectedLimitSeconds)
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        SetupContainer("running", stopTimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+        _containerOpsMock
+            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, ContainerStopParameters _, CancellationToken ct) => Hang<bool>(ct));
+
+        // Act
+        var task = _sut.StopAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(expectedLimitSeconds) - TimeSpan.FromTicks(1));
+        var completedTooEarly = task.IsCompleted;
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        // Assert
+        Assert.False(completedTooEarly);
+        Assert.True(task.IsCompleted);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        Assert.Contains("test-container", ex.Message);
+        Assert.Contains($"no answer from Docker within {expectedLimitSeconds} seconds", ex.Message);
+    }
+
+    // [I]NVERSE: The container's own stop timeout stays in effect, for example to let a database write its data
+    [Fact]
+    public async Task StopAsync_DoesNotOverrideStopTimeoutOfContainer()
+    {
+        // Arrange
+        SetupContainer("running", TimeSpan.FromMinutes(2));
+
+        // Act
+        await _sut.StopAsync(CancellationToken.None);
+
+        // Assert
+        _containerOpsMock.Verify(c => c.StopContainerAsync("test-container",
+            It.Is<ContainerStopParameters>(p => p.WaitBeforeKillSeconds == null), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // [I]NVERSE: A container that does not exist cannot run, so there is nothing to stop
+    [Fact]
+    public async Task StopAsync_Succeeds_WhenContainerDoesNotExist()
+    {
+        // Arrange
+        var error = new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container");
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+        _containerOpsMock
+            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+
+        // Act
+        var ex = await Record.ExceptionAsync(() => _sut.StopAsync(CancellationToken.None));
+
+        // Assert
+        Assert.Null(ex);
+    }
+
+    // [E]RROR: If Docker does not answer at all, starting and stopping end with a clear error
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Operation_FailsAfter30Seconds_WhenDockerDoesNotAnswer(string operation)
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .Returns((string _, CancellationToken ct) => Hang<ContainerInspectResponse>(ct));
+
+        // Act
+        var task = operation == "start" ? _sut.StartAsync(CancellationToken.None) : _sut.StopAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1));
+        var completedTooEarly = task.IsCompleted;
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        // Assert
+        Assert.False(completedTooEarly);
+        Assert.True(task.IsCompleted);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        Assert.Contains("no answer from Docker within 30 seconds", ex.Message);
+    }
+
+    // [B]OUNDARY: The start itself is limited as well
+    [Fact]
+    public async Task StartAsync_FailsAfter30Seconds_WhenStartHangs()
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        _containerOpsMock
+            .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, ContainerStartParameters _, CancellationToken ct) => Hang<bool>(ct));
+
+        // Act
+        var task = _sut.StartAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(30));
+
+        // Assert
+        Assert.True(task.IsCompleted);
+        var ex = await Assert.ThrowsAsync<Exception>(() => task);
+        Assert.Contains("no answer from Docker within 30 seconds", ex.Message);
+    }
+
+    // [I]NVERSE: When Warden is stopping, a switch that has already begun is completed
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Operation_IsNotAborted_WhenWardenIsStopping(string operation)
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var tokens = new List<CancellationToken>();
+        _containerOpsMock
+            .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, ContainerStartParameters _, CancellationToken ct) => tokens.Add(ct))
+            .ReturnsAsync(true);
+        _containerOpsMock
+            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, ContainerStopParameters _, CancellationToken ct) => tokens.Add(ct))
+            .ReturnsAsync(true);
+
+        // Act
+        await (operation == "start" ? _sut.StartAsync(cts.Token) : _sut.StopAsync(cts.Token));
+
+        // Assert
+        Assert.False(Assert.Single(tokens).IsCancellationRequested);
     }
 
     // [R]IGHT: StopAsync calls StopContainerAsync
