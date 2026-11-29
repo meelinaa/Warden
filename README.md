@@ -416,7 +416,7 @@ Example response:
 
 This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability for all Pull Requests and merges into `main`/`develop`:
 
-- **Build & Test**: Builds the solution in Release mode, runs all xUnit tests, and uploads a Code Coverage report as an artifact.
+- **Build & Test**: Builds the solution in Release mode and runs all xUnit tests. The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
 - **Linting**: Checks formatting via `dotnet format --verify-no-changes` to enforce clean code standards.
 - **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.
 
