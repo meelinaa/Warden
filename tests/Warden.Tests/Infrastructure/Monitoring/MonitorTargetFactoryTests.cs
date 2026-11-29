@@ -1,10 +1,14 @@
 using Docker.DotNet;
+using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
 using Moq;
+using System.Net;
+using System.ServiceProcess;
 using Warden.Application.Configuration;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Monitoring;
 
@@ -13,6 +17,8 @@ public class MonitorTargetFactoryTests
     private readonly Mock<ILoggerFactory> _loggerFactoryMock;
     private readonly Mock<IDockerClient> _dockerClientMock;
     private readonly Mock<IHttpClientFactory> _httpClientFactoryMock;
+    private readonly StaticHttpHandler _httpHandler = new(HttpStatusCode.OK);
+    private readonly List<string> _serviceNames = [];
     private readonly MonitorTargetFactory _sut;
 
     public MonitorTargetFactoryTests()
@@ -23,9 +29,13 @@ public class MonitorTargetFactoryTests
         _dockerClientMock = new Mock<IDockerClient>();
 
         _httpClientFactoryMock = new Mock<IHttpClientFactory>();
-        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient());
+        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient(_httpHandler));
 
-        _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object);
+        _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object, name =>
+        {
+            _serviceNames.Add(name);
+            return new FakeWindowsService(TimeProvider.System, ServiceControllerStatus.Running);
+        });
     }
 
     // [C]ROSS-CHECK: Only the type None stands for a missing fallback
@@ -72,6 +82,57 @@ public class MonitorTargetFactoryTests
 
         // Assert
         Assert.IsType<DockerServiceMonitor>(result);
+    }
+
+    // [C]ROSS-CHECK: The monitor checks exactly the service and the URL from the configuration
+    [Fact]
+    public async Task Create_PassesServiceNameAndUrl_ToWindowsServiceMonitor()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows services only exist on Windows.");
+
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "WindowsService", ServiceName = "OrderService", HealthCheckUrl = "http://orders.test/health" };
+
+        // Act
+        await _sut.Create(config).CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["OrderService"], _serviceNames);
+        Assert.Equal(["http://orders.test/health"], _httpHandler.RequestedUrls);
+    }
+
+    // [C]ROSS-CHECK: The monitor checks exactly the container and the URL from the configuration
+    [Fact]
+    public async Task Create_PassesContainerNameAndUrl_ToDockerServiceMonitor()
+    {
+        // Arrange
+        var containerNames = new List<string>();
+        var containers = new Mock<IContainerOperations>();
+        containers.Setup(x => x.InspectContainerAsync(Capture.In(containerNames), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = "running" } });
+        _dockerClientMock.Setup(x => x.Containers).Returns(containers.Object);
+        var config = new MonitorTargetConfig { Type = "Docker", ContainerName = "orders", HealthCheckUrl = "http://orders.test/health" };
+
+        // Act
+        await _sut.Create(config).CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["orders"], containerNames);
+        Assert.Equal(["http://orders.test/health"], _httpHandler.RequestedUrls);
+    }
+
+    // [C]ROSS-CHECK: The monitor checks exactly the URL from the configuration
+    [Fact]
+    public async Task Create_PassesUrl_ToHttpPingMonitor()
+    {
+        // Arrange
+        var config = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://orders.test/health" };
+
+        // Act
+        await _sut.Create(config).CheckHealthAsync(CancellationToken.None);
+
+        // Assert
+        Assert.Equal(["http://orders.test/health"], _httpHandler.RequestedUrls);
     }
 
     // [R]IGHT: Happy Path for Ping
