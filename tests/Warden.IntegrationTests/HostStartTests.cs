@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Warden.Api.Contracts;
+using Warden.Application.Monitoring;
 
 namespace Warden.IntegrationTests;
 
@@ -21,6 +24,18 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    // [R]IGHT: The host also starts the worker. Without it, the API would answer, but nothing would be monitored.
+    [Fact]
+    public void Worker_IsStartedWithTheHost()
+    {
+        // Act
+        var worker = Assert.Single(factory.Services.GetServices<IHostedService>().OfType<Worker>());
+
+        // Assert
+        Assert.NotNull(worker.ExecuteTask); // Only set once the host has started the worker
+        Assert.False(worker.ExecuteTask.IsFaulted);
     }
 
     // [B]OUNDARY: Without pairs the API returns an empty list. This also proves that no test monitors real targets.
