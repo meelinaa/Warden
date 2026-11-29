@@ -205,6 +205,30 @@ public class PairStateMachineFallbackTests
         Assert.Empty(_failures);
     }
 
+    // [I]NVERSE: After a stable phase, a new failure is handled at once, without the long pause from before
+    [Fact]
+    public async Task StableFallback_IsStartedWithoutPause_WhenItFailsAgain()
+    {
+        // Arrange: After many failed attempts, the pause has grown to one minute. Then the fallback starts and is stable.
+        var machine = await CreateHealthyPairAsync(failureThreshold: 1, recoveryThreshold: 1);
+        _fallback.StartError = new Exception("port in use");
+        await FailOverAsync(machine);
+        await TickAsync(machine, times: 40);
+        _fallback.StartError = null;
+        for (var i = 0; i < 20 && _fallback.Status != HealthStatus.Running; i++)
+            await TickAsync(machine);
+        await TickAsync(machine);
+        Assert.Single(_recoveries);
+        var startsBefore = _fallback.Starts;
+
+        // Act
+        _fallback.Status = HealthStatus.Stopped;
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Equal(startsBefore + 1, _fallback.Starts);
+    }
+
     // [B]OUNDARY: Once the main service is back, a failed fallback is not started again
     [Fact]
     public async Task FailedFallback_IsNotStartedAgain_WhenMainServiceIsBack()
