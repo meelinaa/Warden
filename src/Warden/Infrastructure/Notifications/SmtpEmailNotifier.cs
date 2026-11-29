@@ -24,7 +24,10 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// Initializes a new instance of the SmtpEmailNotifier class.
     /// Configures the Polly retry policy for resilient email sending.
     /// </summary>
-    public SmtpEmailNotifier(IOptions<MonitorSettings> options, ILogger<SmtpEmailNotifier> logger, Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null)
+    /// <param name="clientFactory">Creates the client for each attempt. Only tests need to replace it.</param>
+    /// <param name="retryPause">Returns the pause before each retry. Only tests need to replace it.</param>
+    public SmtpEmailNotifier(IOptions<MonitorSettings> options, ILogger<SmtpEmailNotifier> logger,
+        Func<MailKit.Net.Smtp.ISmtpClient>? clientFactory = null, Func<int, TimeSpan>? retryPause = null)
     {
         _options = options;
         _logger = logger;
@@ -35,12 +38,14 @@ public class SmtpEmailNotifier : IEmailNotifier
             .Handle<Exception>()
             .WaitAndRetryAsync(
                 retryCount: 3,
-                sleepDurationProvider: attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt)),
+                sleepDurationProvider: retryPause ?? GetRetryPause,
                 onRetry: (exception, timeSpan, retryCount, context) =>
                 {
                     _logger.LogWarning(exception, "Email send failed. Retrying ({RetryCount}/3) in {Delay}s...", retryCount, timeSpan.TotalSeconds);
                 });
     }
+
+    internal static TimeSpan GetRetryPause(int retry) => TimeSpan.FromSeconds(Math.Pow(2, retry));
 
     /// <summary>
     /// Asynchronously sends an email alert using the configured SMTP settings.

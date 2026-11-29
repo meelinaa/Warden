@@ -1,108 +1,118 @@
+using MailKit;
 using MailKit.Net.Smtp;
-using Microsoft.Extensions.Logging.Abstractions;
+using MailKit.Security;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MimeKit;
 using Moq;
 using Warden.Application.Configuration;
 using Warden.Infrastructure.Notifications;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Notifications;
 
 public class SmtpEmailNotifierTests
 {
-    private readonly Mock<ISmtpClient> _clientMock;
-    private readonly IOptions<MonitorSettings> _options;
+    private readonly Mock<ISmtpClient> _clientMock = new();
+    private readonly CapturingLogger<SmtpEmailNotifier> _logger = new();
+    private readonly List<MimeMessage> _sentMessages = [];
+    private readonly MonitorSettings _settings = new()
+    {
+        Smtp = new SmtpSettings
+        {
+            Host = "localhost",
+            Port = 1025,
+            FromEmail = "from@test.com",
+            ToEmail = "to@test.com"
+        }
+    };
 
     public SmtpEmailNotifierTests()
     {
-        _clientMock = new Mock<ISmtpClient>();
-        var settings = new MonitorSettings
-        {
-            Smtp = new SmtpSettings
-            {
-                Host = "localhost",
-                Port = 1025,
-                FromEmail = "from@test.com",
-                ToEmail = "to@test.com"
-            }
-        };
-        _options = Options.Create(settings);
+        _clientMock.Setup(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<ITransferProgress>()))
+                   .Callback<MimeMessage, CancellationToken, ITransferProgress>((message, _, _) => _sentMessages.Add(message))
+                   .ReturnsAsync("OK");
     }
+
+    private SmtpEmailNotifier CreateNotifier() => new(Options.Create(_settings), _logger, () => _clientMock.Object, _ => TimeSpan.Zero);
+
+    /// <summary>
+    /// Lets the first attempts to connect fail.
+    /// </summary>
+    private void FailToConnect(int times)
+    {
+        var attempts = 0;
+        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SecureSocketOptions>(), It.IsAny<CancellationToken>()))
+                   .Returns(() => ++attempts <= times ? Task.FromException(new IOException("Network error")) : Task.CompletedTask);
+    }
+
+    private void VerifyConnectionAttempts(int times)
+        => _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, SecureSocketOptions.None, It.IsAny<CancellationToken>()), Times.Exactly(times));
 
     // [R]IGHT: Happy path sends email correctly
     [Fact]
     public async Task SendAlertAsync_SendsEmailSuccessfully()
     {
         // Arrange
-        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => _clientMock.Object);
-
-        MimeMessage? sentMessage = null;
-        _clientMock.Setup(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<MailKit.ITransferProgress>()))
-                   .Callback<MimeMessage, CancellationToken, MailKit.ITransferProgress>((msg, ct, tp) => sentMessage = msg)
-                   .ReturnsAsync("OK");
+        var sut = CreateNotifier();
 
         // Act
         await sut.SendAlertAsync("TestPair", "Subject", "Body");
 
         // Assert
-        _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, MailKit.Security.SecureSocketOptions.None, It.IsAny<CancellationToken>()), Times.Once);
-        _clientMock.Verify(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<MailKit.ITransferProgress>()), Times.Once);
+        VerifyConnectionAttempts(1);
         _clientMock.Verify(c => c.DisconnectAsync(true, It.IsAny<CancellationToken>()), Times.Once);
 
-        Assert.NotNull(sentMessage);
-        Assert.Contains("TestPair: Subject", sentMessage.Subject);
-        Assert.Contains("from@test.com", sentMessage.From.ToString());
-        Assert.Contains("to@test.com", sentMessage.To.ToString());
+        var message = Assert.Single(_sentMessages);
+        Assert.Equal("[Warden] TestPair: Subject", message.Subject);
+        Assert.Equal("\"Warden Monitor\" <from@test.com>", message.From.ToString());
+        Assert.Equal("\"Admin\" <to@test.com>", message.To.ToString());
+        Assert.Equal("Body", message.TextBody);
     }
 
-    // [I]NVERSE: Network failure triggers retry
-    [Fact]
-    public async Task SendAlertAsync_RetriesOnFailure_AndSucceeds()
+    // [B]OUNDARY: After a short problem, even the last of the three retries is enough
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task SendAlertAsync_RetriesOnFailure_AndSucceeds(int failures)
     {
         // Arrange
-        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => _clientMock.Object);
-        int callCount = 0;
-
-        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<MailKit.Security.SecureSocketOptions>(), It.IsAny<CancellationToken>()))
-                   .Returns(() =>
-                   {
-                       callCount++;
-                       if (callCount == 1)
-                           throw new System.IO.IOException("Network error");
-                       return Task.CompletedTask;
-                   });
+        FailToConnect(failures);
+        var sut = CreateNotifier();
 
         // Act
-        // This will take ~2 seconds due to Polly's exponential backoff (2^1 = 2s)
         await sut.SendAlertAsync("TestPair", "Subject", "Body");
 
         // Assert
-        _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, MailKit.Security.SecureSocketOptions.None, It.IsAny<CancellationToken>()), Times.Exactly(2));
-        _clientMock.Verify(c => c.SendAsync(It.IsAny<MimeMessage>(), It.IsAny<CancellationToken>(), It.IsAny<MailKit.ITransferProgress>()), Times.Once);
+        VerifyConnectionAttempts(failures + 1);
+        Assert.Single(_sentMessages);
     }
 
-    // [E]RROR: Permanent failure logs error and does not throw
+    // [E]RROR: After three retries, the notifier gives up
     [Fact]
-    public async Task SendAlertAsync_SwallowsException_AfterMaxRetries()
+    public async Task SendAlertAsync_GivesUp_AfterThreeRetries()
     {
         // Arrange
-        // We use a local retry policy just for the test to avoid 14s waiting time, but since we cannot inject policy easily, 
-        // we will simulate the ConnectAsync always throwing. To keep test fast, we could just rely on the test running 14s, 
-        // but instead we only test what happens: it shouldn't throw. 
-        // However, 14s is too long. We skip the 4-times retry test and rely on the 1-retry test above for Polly behavior,
-        // while assuming Polly's total failure handles properly because of the catch block in SendAlertAsync.
-
-        var sut = new SmtpEmailNotifier(_options, NullLogger<SmtpEmailNotifier>.Instance, () => throw new Exception("Factory crashed"));
+        FailToConnect(100);
+        var sut = CreateNotifier();
 
         // Act
-        // Exception in factory will bypass Polly if outside of it, wait, factory is called INSIDE ExecuteAsync!
-        // So it will retry. To avoid 14s, we won't write the full 4x failure test.
+        await sut.SendAlertAsync("TestPair", "Subject", "Body");
 
-        // Just verifying that a catastrophic failure inside the try-catch block does not crash the app.
-        // Act & Assert (Should not throw)
-        var ex = await Record.ExceptionAsync(() => sut.SendAlertAsync("TestPair", "Subj", "Msg"));
+        // Assert
+        VerifyConnectionAttempts(4);
+        Assert.Empty(_sentMessages);
+        Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
+    }
 
-        // We can't easily avoid the 14s if we actually call the Polly retry loop and always throw. 
-        // So we'll accept that this specific scenario is covered by inspection of the try/catch in SendAlertAsync.
+    // [R]IGHT: The pauses become longer, so a short problem has enough time to pass
+    [Fact]
+    public void GetRetryPause_DoublesEachTime()
+    {
+        // Act
+        var pauses = new[] { 1, 2, 3 }.Select(SmtpEmailNotifier.GetRetryPause);
+
+        // Assert
+        Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8)], pauses);
     }
 }
