@@ -59,20 +59,14 @@ public class WorkerTests
     public async Task CreatePair_WiresUpEvents_WhichCallEmailNotifier()
     {
         // Arrange
-        var mainTarget = Mock.Of<IMonitorTarget>();
-        var fallbackTarget = Mock.Of<IMonitorTarget>();
+        var alerts = _sut.CreateAlerts("EventTestPair");
+        var machine = _sut.CreatePair(new MonitorPairConfig { Name = "EventTestPair" }, Mock.Of<IMonitorTarget>(), Mock.Of<IMonitorTarget>(), alerts);
 
-        // Act
-        var machine = CreatePair(new MonitorPairConfig { Name = "EventTestPair" }, mainTarget, fallbackTarget);
-
-        // Trigger the internal event by firing the state machine to FallbackActive
-        // We can just call FireAsync because Warden.Tests has InternalsVisibleTo
+        // Act: FireAsync is internal, but visible for the tests
         await machine.FireAsync(PairTrigger.Initialized);
         await machine.FireAsync(PairTrigger.HealthCheckFailed);
         await machine.FireAsync(PairTrigger.DegradedThresholdReached);
-
-        // Give the fire-and-forget task a moment to execute
-        await Task.Delay(100);
+        await alerts.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
         _emailNotifierMock.Verify(e => e.SendAlertAsync("EventTestPair", "MAIN SERVICE CRASHED", It.IsAny<string>()), Times.Once);
@@ -224,31 +218,31 @@ public class WorkerTests
         Assert.Empty(_emailNotifierMock.Invocations);
     }
 
-    // [E]RROR: Exception in background email task is caught and logged
+    // [E]RROR: If an email cannot be sent, the log shows why, and the failover still works.
+    // The clock does not move, so there is no second attempt.
     [Fact]
-    public async Task CreatePair_BackgroundEmailTask_CatchesException()
+    public async Task CreatePair_LogsFailedEmail_AndCompletesFailover()
     {
         // Arrange
-        var mainTarget = Mock.Of<IMonitorTarget>();
-        var fallbackTarget = Mock.Of<IMonitorTarget>();
-
+        var error = new Exception("SMTP down");
         _emailNotifierMock
             .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .ThrowsAsync(new Exception("SMTP down"));
+            .ThrowsAsync(error);
+        var logger = new CapturingLogger<Worker>();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, new FakeTimeProvider());
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+        var machine = sut.CreatePair(new MonitorPairConfig { Name = "ErrorPair" }, new FakeMonitorTarget(HealthStatus.Crashed), fallback, sut.CreateAlerts("ErrorPair"));
 
-        var machine = CreatePair(new MonitorPairConfig { Name = "ExceptionTestPair" }, mainTarget, fallbackTarget);
-
-        // Act - Should not throw an unhandled exception
+        // Act
         await machine.FireAsync(PairTrigger.Initialized);
         await machine.FireAsync(PairTrigger.HealthCheckFailed);
         await machine.FireAsync(PairTrigger.DegradedThresholdReached);
-
-        // Give the fire-and-forget task a moment to execute
-        await Task.Delay(100);
+        await Wait.UntilAsync(() => logger.Entries.Any(e => e.Exception == error));
 
         // Assert
+        Assert.Equal((PairState.FallbackActive, HealthStatus.Running), (machine.CurrentState, fallback.Status));
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("'ErrorPair' (MAIN SERVICE CRASHED): SMTP down"));
         _emailNotifierMock.Verify(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
-        // Verify logger was called (Serilog extension methods are complex to mock perfectly, but we can verify ILogger.Log was called if we mock ILogger correctly, though Mock<ILogger> is tricky. We'll skip strict logger verification here and just ensure no crash occurs).
     }
 
     // [R]IGHT: The monitoring loop sends the collected alerts of an unstable service. The cooldown comes from the configuration.
@@ -466,19 +460,46 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(It.Is<MonitorTargetConfig>(c => c == _optionsMock.Object.Value.MonitorPairs[0].Main))).Returns(mainMock.Object);
         _targetFactoryMock.Setup(f => f.Create(It.Is<MonitorTargetConfig>(c => c == _optionsMock.Object.Value.MonitorPairs[0].Fallback))).Returns(fallbackMock.Object);
 
-        using var cts = new CancellationTokenSource();
-
         // Act
-        // Start the worker and let it run for a short time
-        var workerTask = _sut.StartAsync(cts.Token);
-        await Task.Delay(500);
-        cts.Cancel(); // Stop the loop
-        await Task.WhenAny(workerTask, Task.Delay(2000)); // Ensure it stops
+        await _sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => _pairManager.Get("TestPair")?.Snapshot.LastCheckedAt is not null);
+        await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
         var machine = _pairManager.Get("TestPair");
         Assert.NotNull(machine);
         Assert.Equal(PairState.Healthy, machine.CurrentState); // Because main returns Running
+    }
+
+    // [B]OUNDARY: The next check comes exactly after the configured interval
+    [Fact]
+    public async Task ExecuteAsync_ChecksAgain_ExactlyAfterInterval()
+    {
+        // Arrange: Without the context of the test runner, the loop continues directly when the clock moves
+        SynchronizationContext.SetSynchronizationContext(null);
+        var checks = 0;
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => { Interlocked.Increment(ref checks); return HealthStatus.Running; });
+        var pair = _optionsMock.Object.Value.MonitorPairs[0];
+        pair.HealthCheckIntervalSeconds = 30;
+        _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(mainMock.Object);
+        _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(new NoOpMonitor());
+        var time = new ObservableTimeProvider(DateTimeOffset.UnixEpoch);
+        var sut = new Worker(NullLogger<Worker>.Instance, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
+        await sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => time.Waits == 1); // The first check is done, and the pause has begun
+
+        // Act
+        time.Advance(TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1));
+        var checksBeforeInterval = Volatile.Read(ref checks);
+        time.Advance(TimeSpan.FromTicks(1));
+        await Wait.UntilAsync(() => time.Waits == 2); // The next pause has begun
+        var checksAfterInterval = Volatile.Read(ref checks);
+        await sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal((1, 2), (checksBeforeInterval, checksAfterInterval));
     }
 
     // [E]RROR: Stopping Warden while a health check is running must not stop a healthy service
@@ -648,12 +669,17 @@ public class WorkerTests
         _targetFactoryMock.Setup(f => f.Create(pair.Main)).Returns(new FakeMonitorTarget(HealthStatus.Running));
         _targetFactoryMock.Setup(f => f.Create(pair.Fallback)).Returns(fallbackMock.Object);
         var logger = new CapturingLogger<Worker>();
-        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode);
+        var time = new FakeTimeProvider();
+        var sut = new Worker(logger, _optionsMock.Object, _targetFactoryMock.Object, _pairManager, _emailNotifierMock.Object, _maintenanceMode, time);
 
         // Act
         await sut.StartAsync(CancellationToken.None);
         await Wait.UntilAsync(() => logger.Entries.Any(e => e.Level == LogLevel.Error));
-        await Wait.UntilAsync(() => Volatile.Read(ref requests) >= 2); // The next tick
+        await Wait.UntilAsync(() =>
+        {
+            time.Advance(TimeSpan.FromSeconds(1)); // Leads to the next tick
+            return Volatile.Read(ref requests) >= 2;
+        });
 
         // Assert
         var entry = Assert.Single(logger.Entries, e => e.Level >= LogLevel.Error);
