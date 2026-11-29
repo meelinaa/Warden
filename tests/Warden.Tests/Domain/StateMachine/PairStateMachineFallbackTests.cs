@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
 using Warden.Tests.TestDoubles;
@@ -13,7 +14,7 @@ public class PairStateMachineFallbackTests
 
     private readonly FakeMonitorTarget _main = new(HealthStatus.Running);
     private readonly FakeMonitorTarget _fallback = new(HealthStatus.Stopped);
-    private readonly ManualTimeProvider _time = new();
+    private readonly FakeTimeProvider _time = new();
     private readonly List<string> _failures = [];
     private readonly List<string> _recoveries = [];
     private readonly List<string> _failedOperations = [];
@@ -27,6 +28,8 @@ public class PairStateMachineFallbackTests
         await machine.FireAsync(PairTrigger.Initialized);
         return machine;
     }
+
+    private TimeSpan Elapsed => _time.GetUtcNow() - _time.Start;
 
     /// <summary>
     /// Lets the main service fail until the fallback takes over.
@@ -105,10 +108,10 @@ public class PairStateMachineFallbackTests
         var attempts = new List<double>();
 
         // Act
-        while (_time.Elapsed <= TimeSpan.FromSeconds(200))
+        while (Elapsed <= TimeSpan.FromSeconds(200))
         {
             var startsBefore = _fallback.Starts;
-            var secondsSinceStart = _time.Elapsed.TotalSeconds;
+            var secondsSinceStart = Elapsed.TotalSeconds;
             await TickAsync(machine);
             if (_fallback.Starts > startsBefore)
                 attempts.Add(secondsSinceStart);

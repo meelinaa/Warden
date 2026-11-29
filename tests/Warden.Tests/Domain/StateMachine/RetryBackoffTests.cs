@@ -1,11 +1,11 @@
+using Microsoft.Extensions.Time.Testing;
 using Warden.Domain.StateMachine;
-using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Domain.StateMachine;
 
 public class RetryBackoffTests
 {
-    private readonly ManualTimeProvider _time = new();
+    private readonly FakeTimeProvider _time = new();
     private readonly RetryBackoff _sut;
 
     public RetryBackoffTests()
