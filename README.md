@@ -112,9 +112,11 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 | State | Meaning |
 |-------|---------|
+| `Startup` | Warden has just been started, and there is no result of a check yet, for example because the main service is still starting. |
 | `Healthy` | The main service does the work. The fallback is stopped. |
 | `Degraded` | Checks have failed, but fewer than `FailureThreshold` in a row. Nothing has been switched yet. |
 | `FallbackActive` | Warden has stopped the main service and started the fallback. |
+| `MainDown` | Like `FallbackActive`, but for pairs without a fallback (`None`): The main service has failed, and nothing replaces it. |
 | `Recovering` | The main service has been started again, but has to prove that it is stable. Until then, the fallback keeps running. |
 
 **How Warden returns to the main service:**
@@ -205,11 +207,16 @@ Example response:
   {
     "pairName": "OrderService",
     "state": "Healthy",
+    "stateChangedAt": "2026-11-29T18:30:05.1234567+00:00",
     "lastMainHealth": "Running",
-    "lastFallbackHealth": "Stopped"
+    "lastFallbackHealth": "Stopped",
+    "lastCheckedAt": "2026-11-29T19:02:10.7654321+00:00"
   }
 ]
 ```
+
+- All times are in UTC. `lastCheckedAt` shows whether the values are up to date. During a failover or a recovery, it can be a few minutes old.
+- Before the first check, both health values and `lastCheckedAt` are `null`. Without a fallback (`None`), `lastFallbackHealth` is always `null`.
 
 ---
 

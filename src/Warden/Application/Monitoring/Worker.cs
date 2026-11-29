@@ -72,8 +72,6 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
         
         pairManager.Register(pair.Name, stateMachine);
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", pair.Name);
-        // Initialize the startup state for the pair
-        await stateMachine.FireAsync(PairTrigger.Initialized);
         while (!ct.IsCancellationRequested)
         {
             try

@@ -13,6 +13,7 @@ public class PairStateMachine
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
     private readonly PairPolicy _policy;
+    private readonly TimeProvider _timeProvider;
     private readonly FallbackController _fallback;
     private readonly CheckStreak _mainChecks;
     private readonly RecoverySchedule _recoverySchedule;
@@ -21,6 +22,8 @@ public class PairStateMachine
     private Exception? _mainStartError;
     private HealthStatus? _mainHealth;
     private HealthStatus? _fallbackHealth;
+    private DateTimeOffset? _lastCheckedAt;
+    private DateTimeOffset _stateChangedAt;
     private PairSnapshot _snapshot;
 
     public string Name { get; }
@@ -66,10 +69,10 @@ public class PairStateMachine
         _mainTarget = mainTarget;
         _fallbackTarget = fallbackTarget;
 
-        timeProvider ??= TimeProvider.System;
-        _mainChecks = new CheckStreak(_policy.PendingTimeout, timeProvider);
-        _recoverySchedule = new RecoverySchedule(timeProvider, _policy.RecoveryDelay);
-        _fallback = new FallbackController(name, fallbackTarget, _policy, timeProvider, TryAsync)
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _mainChecks = new CheckStreak(_policy.PendingTimeout, _timeProvider);
+        _recoverySchedule = new RecoverySchedule(_timeProvider, _policy.RecoveryDelay);
+        _fallback = new FallbackController(name, fallbackTarget, _policy, _timeProvider, TryAsync)
         {
             OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
             OnRecoveredAsync = message => NotifyAsync(OnFallbackRecoveredAsync, message),
@@ -78,19 +81,25 @@ public class PairStateMachine
         };
 
         _machine = new StateMachine<PairState, PairTrigger>(PairState.Startup);
+        _stateChangedAt = _timeProvider.GetUtcNow();
         _snapshot = CreateSnapshot();
 
         // This happens before the actions of the new state, so a long failover is visible from the beginning.
         _machine.OnTransitionedAsync(async transition =>
         {
+            _stateChangedAt = _timeProvider.GetUtcNow();
             UpdateSnapshot();
             await NotifyAsync(OnStateChangedAsync, $"The state has changed from {transition.Source} to {transition.Destination}.");
         });
 
-        // 1. Startup: Clean entry point. 
-        // The worker fires "Initialized" to officially start monitoring.
+        // Without a fallback, nothing can replace the main service.
+        PairState outageState = fallbackTarget.IsNone ? PairState.MainDown : PairState.FallbackActive;
+
+        // 1. Startup: Nothing is known about the main service yet, or it is still starting.
+        // The first result decides. "Initialized" is fired after a successful check.
         _machine.Configure(PairState.Startup)
-            .Permit(PairTrigger.Initialized, PairState.Healthy);
+            .Permit(PairTrigger.Initialized, PairState.Healthy)
+            .Permit(PairTrigger.HealthCheckFailed, PairState.Degraded);
 
         // 2. Healthy: The normal state. Main service is running, everything is fine.
         // A failed check only leads to Degraded, so a single hiccup never causes a failover.
@@ -103,10 +112,10 @@ public class PairStateMachine
         // Nothing is switched yet. A successful check brings the pair back to Healthy.
         _machine.Configure(PairState.Degraded)
             .Permit(PairTrigger.HealthCheckOk, PairState.Healthy)
-            .Permit(PairTrigger.DegradedThresholdReached, PairState.FallbackActive);
+            .Permit(PairTrigger.DegradedThresholdReached, outageState);
 
-        // 4. FallbackActive: The fallback replaces the main service.
-        _machine.Configure(PairState.FallbackActive)
+        // 4. FallbackActive: The fallback replaces the main service. Without a fallback, this state is called MainDown.
+        _machine.Configure(outageState)
             .OnEntryFromAsync(PairTrigger.DegradedThresholdReached, FailOverAsync)
             .OnEntryFromAsync(PairTrigger.HealthCheckFailed, AbortRecoveryAsync)
             // Either Warden has started the main service again, or it is running without Warden's help.
@@ -124,7 +133,7 @@ public class PairStateMachine
             // If it remains stable for enough checks in a row, go back to Healthy.
             .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
             // If it fails again, go back to the fallback.
-            .Permit(PairTrigger.HealthCheckFailed, PairState.FallbackActive);
+            .Permit(PairTrigger.HealthCheckFailed, outageState);
     }
 
     /// <summary>
@@ -146,10 +155,15 @@ public class PairStateMachine
         // Safety net: results from the moment Warden is stopping must never cause a failover.
         ct.ThrowIfCancellationRequested();
 
-        (_mainHealth, _fallbackHealth) = (status, fallbackStatus);
-        PairState previousState = _machine.State;
-        CheckResult mainResult = _mainChecks.Add(status);
+        _mainHealth = status;
+        _fallbackHealth = _fallbackTarget.IsNone ? null : fallbackStatus;
+        _lastCheckedAt = _timeProvider.GetUtcNow();
 
+        CheckResult mainResult = _mainChecks.Add(status);
+        if (mainResult == CheckResult.Success && _machine.CanFire(PairTrigger.Initialized))
+            await _machine.FireAsync(PairTrigger.Initialized);
+
+        PairState previousState = _machine.State;
         switch (mainResult)
         {
             case CheckResult.Success:
@@ -181,7 +195,7 @@ public class PairStateMachine
 
     private void UpdateSnapshot() => Volatile.Write(ref _snapshot, CreateSnapshot());
 
-    private PairSnapshot CreateSnapshot() => new(_machine.State, _mainHealth, _fallbackHealth);
+    private PairSnapshot CreateSnapshot() => new(_machine.State, _stateChangedAt, _mainHealth, _fallbackHealth, _lastCheckedAt);
 
     /// <summary>
     /// True after enough successful checks of the main service in a row.
@@ -233,14 +247,14 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Turns Healthy into Degraded. Degraded leads to a failover after enough failed checks in a row.
+    /// Turns Startup or Healthy into Degraded. Degraded leads to a failover after enough failed checks in a row.
     /// After the failover, Warden starts the main service again when it is due. If that does not work, it goes back.
     /// </summary>
     private async Task HandleFailedCheckAsync()
     {
         switch (_machine.State)
         {
-            case PairState.FallbackActive when IsRecoveryDue:
+            case PairState.FallbackActive or PairState.MainDown when IsRecoveryDue:
                 await StartRecoveryAsync();
                 return;
 
@@ -268,7 +282,8 @@ public class PairStateMachine
         _recoverySchedule.RegisterFailure();
         _recoveryFailureReported = false;
 
-        string fallbackResult = _fallbackTarget.IsObserveOnly ? "There is no fallback that Warden can start."
+        string fallbackResult = _fallbackTarget.IsNone ? "There is no fallback."
+            : _fallbackTarget.IsObserveOnly ? "There is no fallback that Warden can start."
             : fallbackError is null ? "The fallback has been started."
             : "The fallback could not be started.";
         await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. {fallbackResult} {DescribeWayBack()}");

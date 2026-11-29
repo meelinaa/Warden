@@ -96,7 +96,7 @@ public class WorkerTests
 
         // Act & Assert
         Assert.Equal(PairState.Degraded, await TickAsync(HealthStatus.Crashed));
-        Assert.Equal(PairState.FallbackActive, await TickAsync(HealthStatus.Crashed));
+        Assert.Equal(PairState.MainDown, await TickAsync(HealthStatus.Crashed));
         Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // Enters Recovering
         Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // 1 of 3
         Assert.Equal(PairState.Recovering, await TickAsync(HealthStatus.Running)); // 2 of 3
@@ -349,7 +349,7 @@ public class WorkerTests
         // Assert
         containersMock.Verify(c => c.StopContainerAsync(It.IsAny<string>(), It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Never);
         fallbackMock.Verify(m => m.StartAsync(It.IsAny<CancellationToken>()), Times.Never);
-        Assert.Equal(PairState.Healthy, _pairManager.Get("TestPair")!.CurrentState);
+        Assert.Equal(PairState.Startup, _pairManager.Get("TestPair")!.CurrentState); // The first check has no result.
         Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Error);
     }
 

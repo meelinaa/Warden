@@ -11,9 +11,15 @@ public sealed record PairStatusDto(
     /// <summary>The current state of the state machine (e.g. Healthy, FallbackActive).</summary>
     string State,
 
-    /// <summary>The last observed health status of the main target.</summary>
+    /// <summary>Since when the pair has been in this state (UTC).</summary>
+    DateTimeOffset StateChangedAt,
+
+    /// <summary>The last observed health status of the main target. Null before the first check.</summary>
     string? LastMainHealth,
 
-    /// <summary>The last observed health status of the fallback target.</summary>
-    string? LastFallbackHealth
+    /// <summary>The last observed health status of the fallback target. Null before the first check, or if there is no fallback.</summary>
+    string? LastFallbackHealth,
+
+    /// <summary>When both targets were last checked (UTC). Null before the first check.</summary>
+    DateTimeOffset? LastCheckedAt
 );

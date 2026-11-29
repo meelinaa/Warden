@@ -46,7 +46,6 @@ public class PairStateMachineRandomTests
         var main = new RandomTarget(random, RandomTarget.AnyStatus(random));
         var fallback = new RandomTarget(random, RandomTarget.AnyStatus(random));
         var machine = new PairStateMachine("TestPair", main, fallback, policy, time);
-        await machine.FireAsync(PairTrigger.Initialized);
 
         // Act: Anything can happen at first, then both services work as they should
         for (var i = 0; i < 300; i++)

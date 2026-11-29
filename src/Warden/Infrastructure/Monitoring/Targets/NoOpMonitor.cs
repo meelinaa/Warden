@@ -12,6 +12,9 @@ public class NoOpMonitor : IMonitorTarget
     public bool IsObserveOnly => true;
 
     /// <inheritdoc/>
+    public bool IsNone => true;
+
+    /// <inheritdoc/>
     public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
         return Task.FromResult(HealthStatus.Running);

@@ -50,8 +50,10 @@ public class StatusController(PairManager pairManager) : ControllerBase
         return new PairStatusDto(
             machine.Name,
             snapshot.State.ToString(),
+            snapshot.StateChangedAt,
             snapshot.MainHealth?.ToString(),
-            snapshot.FallbackHealth?.ToString()
+            snapshot.FallbackHealth?.ToString(),
+            snapshot.LastCheckedAt
         );
     }
 }

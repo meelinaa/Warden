@@ -28,6 +28,20 @@ public class MonitorTargetFactoryTests
         _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object);
     }
 
+    // [C]ROSS-CHECK: Only the type None stands for a missing fallback
+    [Theory]
+    [InlineData("Docker", false)]
+    [InlineData("Ping", false)]
+    [InlineData("None", true)]
+    public void Create_SetsIsNone_OnlyForNone(string type, bool expected)
+    {
+        // Act
+        var target = _sut.Create(new MonitorTargetConfig { Type = type, ContainerName = "test", HealthCheckUrl = "http://test.local" });
+
+        // Assert
+        Assert.Equal(expected, target.IsNone);
+    }
+
     // [R]IGHT: Happy Path for Windows. Other operating systems have no Windows services, so they report a clear error.
     [Fact]
     public void Create_ReturnsWindowsServiceMonitor_OnlyOnWindows()

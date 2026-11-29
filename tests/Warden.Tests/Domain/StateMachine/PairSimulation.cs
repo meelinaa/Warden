@@ -30,6 +30,16 @@ public abstract class PairSimulation
 
     protected async Task<PairStateMachine> CreateHealthyPairAsync(PairPolicy policy)
     {
+        var machine = CreateNewPair(policy);
+        await machine.FireAsync(PairTrigger.Initialized);
+        return machine;
+    }
+
+    /// <summary>
+    /// Creates a pair that has not been checked yet.
+    /// </summary>
+    protected PairStateMachine CreateNewPair(PairPolicy policy)
+    {
         var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
         machine.OnMainServiceCrashedAsync += Record(_crashes);
         machine.OnMainServiceRecoveredAsync += Record(_mainRecoveries);
@@ -40,7 +50,6 @@ public abstract class PairSimulation
         machine.OnFallbackStopFailedAsync += Record(_failedFallbackStops);
         machine.OnOperationFailedAsync += Record(_failedOperations);
         machine.OnStateChangedAsync += Record(_stateChanges);
-        await machine.FireAsync(PairTrigger.Initialized);
         return machine;
     }
 

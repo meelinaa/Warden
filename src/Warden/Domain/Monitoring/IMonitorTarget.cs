@@ -12,6 +12,11 @@ public interface IMonitorTarget
     bool IsObserveOnly => false;
 
     /// <summary>
+    /// True if there is no real target. This is only possible for the fallback.
+    /// </summary>
+    bool IsNone => false;
+
+    /// <summary>
     /// Starts the target.
     /// </summary>
     Task StartAsync(CancellationToken ct = default);

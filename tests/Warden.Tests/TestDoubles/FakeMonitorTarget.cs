@@ -46,6 +46,8 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
 
     public bool IsObserveOnly { get; set; }
 
+    public bool IsNone { get; set; }
+
     public int Starts { get; private set; }
     public int Stops { get; private set; }
     public int DependentStarts { get; private set; }
