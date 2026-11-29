@@ -89,6 +89,7 @@ public class SmtpEmailNotifier : IEmailNotifier
     {
         using ISmtpClient client = _clientFactory();
         using CancellationTokenSource timeout = new(AttemptTimeout, _timeProvider);
+        client.CheckCertificateRevocation = smtpConfig.CheckCertificateRevocation;
 
         try
         {

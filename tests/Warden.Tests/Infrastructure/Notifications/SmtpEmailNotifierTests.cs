@@ -94,6 +94,24 @@ public class SmtpEmailNotifierTests
         _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, expected, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // [R]IGHT: Some certificate authorities have no revocation list. Otherwise, Warden could not use their certificates at all.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendAlertAsync_ChecksCertificateRevocation_IfConfigured(bool isConfigured)
+    {
+        // Arrange
+        _settings.Smtp.CheckCertificateRevocation = isConfigured;
+        _clientMock.SetupProperty(c => c.CheckCertificateRevocation, !isConfigured);
+        var sut = CreateNotifier();
+
+        // Act
+        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+
+        // Assert
+        Assert.Equal(isConfigured, _clientMock.Object.CheckCertificateRevocation);
+    }
+
     // [E]RROR: If the server finally rejects the content (5xx), for example as spam, the same email would never be accepted.
     // The caller has to know this, because other emails may still be accepted.
     [Fact]

@@ -49,7 +49,8 @@ public class ConfigurationTests
         var smtp = factory.Services.GetRequiredService<IOptions<MonitorSettings>>().Value.Smtp;
 
         // Assert
-        Assert.Equal((null, null, SmtpSecurity.Auto), (defaultSmtp.Username, defaultSmtp.Password, defaultSmtp.Security));
+        Assert.Equal((null, null, SmtpSecurity.Auto, true),
+            (defaultSmtp.Username, defaultSmtp.Password, defaultSmtp.Security, defaultSmtp.CheckCertificateRevocation));
         Assert.Equal(("warden", "secret"), (smtp.Username, smtp.Password));
     }
 

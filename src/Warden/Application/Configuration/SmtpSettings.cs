@@ -13,6 +13,12 @@ public class SmtpSettings
     public SmtpSecurity Security { get; set; } = SmtpSecurity.Auto;
 
     /// <summary>
+    /// True if Warden checks whether the certificate of the mail server has been revoked. This is not possible
+    /// if the certificate authority has no revocation list. The certificate itself is always checked.
+    /// </summary>
+    public bool CheckCertificateRevocation { get; set; } = true;
+
+    /// <summary>
     /// User name for the login. Empty if the mail server needs no login.
     /// </summary>
     public string? Username { get; set; }

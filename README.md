@@ -97,6 +97,7 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 | `Host`, `Port` | `localhost`, `1025` | Address of the mail server |
 | `FromEmail`, `ToEmail` | `warden@local`, `admin@local` | Sender and recipient of all emails |
 | `Security` | `Auto` | Encryption: `StartTls` (usually port `587`) or `SslOnConnect` (usually port `465`). Both never send anything without encryption. `Auto` only encrypts if the server supports it, and always on port `465`. `None` never encrypts. |
+| `CheckCertificateRevocation` | `true` | Also checks whether the certificate of the mail server has been revoked. Set it to `false` if the certificate authority has no revocation list. The certificate itself is always checked. |
 | `Username`, `Password` | – | Login, if the mail server requires it (see [Email with Encryption and Login](#-email-with-encryption-and-login)) |
 
 | Setting (per pair) | Default | Meaning |
@@ -176,7 +177,7 @@ Use the maintenance mode when you work on a service, for example for an update. 
 
 The default settings are made for a local test server. For a real mail server, use `StartTls` or `SslOnConnect`. With `Auto`, an attacker in the network could prevent the encryption. `Auto` is therefore only suitable for a server on the same computer or in a trusted network.
 
-- **Certificate:** The computer must trust the certificate of the mail server, and it must be possible to check whether it has been revoked. If your company has its own certificate authority, install its root certificate. Otherwise, Warden sends nothing, and the log names the reason.
+- **Certificate:** The computer must trust the certificate of the mail server. Otherwise, Warden sends nothing, and the log names the reason. If your company has its own certificate authority, install its root certificate. If this authority has no revocation list, also set `CheckCertificateRevocation` to `false`. Without this, the connection fails, because Warden cannot check whether the certificate has been revoked.
 - **Password:** Warden never sends it without encryption, not even with `Auto`. Servers that only accept OAuth are not supported.
 - **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
 - **Mail server is down:** Warden keeps the alerts and tries to send them again for 24 hours, with pauses that grow from 1 to 15 minutes. A new alert causes an attempt at once. The emails arrive in the right order, and each one contains the time of its alert. Only if Warden itself is stopped during this time, the waiting emails are lost. The log always contains all alerts.
