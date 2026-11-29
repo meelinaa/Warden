@@ -18,12 +18,17 @@ public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatu
     /// <summary>
     /// How long each status change takes.
     /// </summary>
-    public TimeSpan ChangeDuration { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan ChangeDuration { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// The status after a start. With Stopped, the service fails while it is starting.
     /// </summary>
     public ServiceControllerStatus StatusAfterStart { get; init; } = ServiceControllerStatus.Running;
+
+    /// <summary>
+    /// Running services that depend on this one. Windows stops them before it stops this service.
+    /// </summary>
+    public string[] RunningDependents { get; set; } = [];
 
     /// <summary>
     /// All requests with the status in which they arrived, for example "Stop (Running)".
@@ -32,7 +37,13 @@ public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatu
 
     public void Start() => HandleRequest("Start", ServiceControllerStatus.StartPending, StatusAfterStart);
 
-    public void Stop() => HandleRequest("Stop", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped);
+    public void Stop()
+    {
+        RunningDependents = [];
+        HandleRequest("Stop", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped);
+    }
+
+    public string[] GetRunningDependents() => RunningDependents;
 
     public void Continue() => HandleRequest("Continue", ServiceControllerStatus.ContinuePending, ServiceControllerStatus.Running);
 

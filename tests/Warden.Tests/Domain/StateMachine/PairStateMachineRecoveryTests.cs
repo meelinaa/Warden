@@ -40,6 +40,63 @@ public class PairStateMachineRecoveryTests : PairSimulation
         Assert.Empty(_failedOperations);
     }
 
+    // [B]OUNDARY: Services that depend on the main service are only started once it is stable, and only once
+    [Fact]
+    public async Task DependentsOfMainService_AreStarted_OnceItIsStable()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(Policy);
+        await FailOverAsync(machine);
+        await TickUntilAsync(machine, PairState.Recovering);
+
+        // Act
+        await TickAsync(machine); // First successful check
+        var startsBelowThreshold = _main.DependentStarts;
+        await TickAsync(machine);
+        var startsAtThreshold = _main.DependentStarts;
+        await TickAsync(machine, times: 20);
+
+        // Assert
+        Assert.Equal((0, 1), (startsBelowThreshold, startsAtThreshold));
+        Assert.Equal(1, _main.DependentStarts);
+        Assert.EndsWith("has recovered.", Assert.Single(_mainRecoveries));
+    }
+
+    // [I]NVERSE: After a failed recovery, they would only be stopped again
+    [Fact]
+    public async Task DependentsOfMainService_AreNotStarted_WhenRecoveryFails()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(Policy);
+        _main.StatusAfterStart = HealthStatus.Crashed;
+        await FailOverAsync(machine);
+
+        // Act
+        await TickUntilAsync(machine, PairState.Recovering);
+        await TickUntilAsync(machine, PairState.FallbackActive);
+
+        // Assert
+        Assert.Equal(0, _main.DependentStarts);
+    }
+
+    // [E]RROR: The admin learns which dependent services could not be started. The recovery itself was successful.
+    [Fact]
+    public async Task FailedStartOfDependents_IsReportedWithTheRecovery()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(Policy);
+        _main.DependentsError = new Exception("These services could not be started: Reports");
+
+        // Act
+        await FailOverAsync(machine);
+        await TickUntilAsync(machine, PairState.Healthy);
+
+        // Assert
+        Assert.Equal("The main service for TestPair has recovered. These services could not be started: Reports", Assert.Single(_mainRecoveries));
+        Assert.Contains("Failed to start dependents of main target for 'TestPair'", Assert.Single(_failedOperations));
+        Assert.Equal(HealthStatus.Stopped, _fallback.Status);
+    }
+
     // [B]OUNDARY: The first attempt is made with the first check after the configured delay. The failover happens after 10 seconds.
     [Theory]
     [InlineData(1, 15)]

@@ -27,6 +27,11 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <summary>
+    /// Dependent services that were running when this service was stopped. Windows has stopped them as well.
+    /// </summary>
+    private readonly HashSet<string> _stoppedDependents = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Checks the health of the Windows Service and its health check URL if configured.
     /// </summary>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
@@ -124,6 +129,12 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
                 return;
             }
 
+            // They are remembered even if the stop fails, because Windows stops them first.
+            string[] dependents = serviceController.GetRunningDependents();
+            if (dependents.Length > 0)
+                _logger.LogWarning("Windows also stops the services that depend on {ServiceName}: {Dependents}", _serviceName, string.Join(", ", dependents));
+            _stoppedDependents.UnionWith(dependents);
+
             _logger.LogInformation("Attempting to stop service {ServiceName}...", _serviceName);
             serviceController.Stop();
             await WaitForAsync(serviceController, s => s == ServiceControllerStatus.Stopped, ct);
@@ -140,6 +151,31 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             ThrowWithReasonIfKnown(ex);
             throw;
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A failed start is reported but not repeated later, because the service may have been stopped on purpose by then.</remarks>
+    public async Task StartDependentsAsync(CancellationToken ct = default)
+    {
+        string[] dependents = [.. _stoppedDependents];
+        _stoppedDependents.Clear();
+        List<string> errors = [];
+
+        foreach (string dependent in dependents)
+        {
+            try
+            {
+                WindowsServiceMonitor monitor = new(dependent, null, _logger, _httpClient, _controllerFactory, _timeProvider);
+                await monitor.StartAsync(ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                errors.Add($"{dependent} ({ex.Message})");
+            }
+        }
+
+        if (errors.Count > 0)
+            throw new InvalidOperationException($"These services depend on '{_serviceName}' and could not be started: {string.Join(", ", errors)}");
     }
 
     /// <summary>

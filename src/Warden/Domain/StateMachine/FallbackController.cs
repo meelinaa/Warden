@@ -14,7 +14,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private readonly RetryBackoff _stops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private bool _failureReported;
-    private bool _mayBeRestarted;
+    private bool _hasBeenStable; // Since the failover or the last restart
     private bool _stopFailed;
 
     public required Func<string, Task> OnFailedAsync { get; init; }
@@ -42,7 +42,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         _starts.Reset();
         _stops.Reset();
         _failureReported = false;
-        _mayBeRestarted = false;
+        _hasBeenStable = false;
         _stopFailed = false;
 
         return await TryStartAsync();
@@ -144,7 +144,12 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private async Task HandleStableAsync()
     {
         _starts.Reset();
-        _mayBeRestarted = true;
+
+        if (!_hasBeenStable)
+        {
+            _hasBeenStable = true;
+            await tryAsync("start dependents of fallback target", () => target.StartDependentsAsync());
+        }
 
         if (!_failureReported)
             return;
@@ -163,9 +168,9 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         // If the fallback is running but hangs, starting it would have no effect, so it is stopped first. This happens
         // only once, and only if it was stable before. Otherwise, it may still be starting, or the cause is elsewhere.
         bool hangs = status is not (HealthStatus.Stopped or HealthStatus.Paused);
-        if (hangs && _mayBeRestarted)
+        if (hangs && _hasBeenStable)
         {
-            _mayBeRestarted = false;
+            _hasBeenStable = false;
             await StopTargetAsync();
         }
 

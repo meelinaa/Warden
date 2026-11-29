@@ -9,4 +9,9 @@ public interface IServiceControllerWrapper : IDisposable
     void Stop();
     void Continue();
     void Refresh();
+
+    /// <summary>
+    /// Returns the running services that depend on this one, directly or indirectly. Windows stops them together with it.
+    /// </summary>
+    string[] GetRunningDependents();
 }

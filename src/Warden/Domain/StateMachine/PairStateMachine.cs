@@ -318,14 +318,18 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Stops the fallback, because the main service is stable again.
+    /// Stops the fallback, because the main service is stable again. Services that depend on the main service
+    /// are started again. If this fails, the recovery was still successful, but the admin has to know.
     /// </summary>
     private async Task CompleteRecoveryAsync()
     {
         _recoverySchedule.RegisterRecovery();
 
         Exception? stopError = await _fallback.TryStopAsync();
-        await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.");
+        Exception? dependentsError = await TryAsync("start dependents of main target", () => _mainTarget.StartDependentsAsync());
+
+        string problem = dependentsError is null ? "" : $" {dependentsError.Message}";
+        await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.{problem}");
 
         if (stopError is not null)
             await _fallback.ReportStopFailureAsync(stopError);

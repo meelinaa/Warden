@@ -29,10 +29,16 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     /// </summary>
     public Exception? StopError { get; set; }
 
+    /// <summary>
+    /// If set, starting the dependent services fails with this error.
+    /// </summary>
+    public Exception? DependentsError { get; set; }
+
     public bool IsObserveOnly { get; set; }
 
     public int Starts { get; private set; }
     public int Stops { get; private set; }
+    public int DependentStarts { get; private set; }
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -52,6 +58,12 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
 
         Status = StatusAfterStop;
         return Task.CompletedTask;
+    }
+
+    public Task StartDependentsAsync(CancellationToken ct = default)
+    {
+        DependentStarts++;
+        return DependentsError is null ? Task.CompletedTask : Task.FromException(DependentsError);
     }
 
     public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default) => Task.FromResult(Status);

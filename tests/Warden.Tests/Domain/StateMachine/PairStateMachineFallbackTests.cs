@@ -102,6 +102,44 @@ public class PairStateMachineFallbackTests : PairSimulation
         Assert.Equal(HealthStatus.Running, _fallback.Status);
     }
 
+    // [B]OUNDARY: Services that depend on the fallback are started once it is stable. After a restart, this happens again.
+    [Fact]
+    public async Task DependentsOfFallback_AreStartedOnceAfterEachStart()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 2);
+        await FailOverAsync(machine);
+
+        // Act
+        await TickAsync(machine); // First successful check
+        var startsBelowThreshold = _fallback.DependentStarts;
+        await TickAsync(machine, times: 10);
+        var startsWhenStable = _fallback.DependentStarts;
+        _fallback.Status = HealthStatus.Crashed; // It hangs, so it is restarted
+        await TickAsync(machine, times: 10);
+
+        // Assert
+        Assert.Equal((0, 1), (startsBelowThreshold, startsWhenStable));
+        Assert.Equal((1, 2), (_fallback.Stops, _fallback.DependentStarts));
+    }
+
+    // [E]RROR: A problem with a dependent service is reported, but it is no failure of the fallback
+    [Fact]
+    public async Task FailedStartOfFallbackDependents_IsOnlyReported()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync();
+        _fallback.DependentsError = new Exception("Reports could not be started");
+        await FailOverAsync(machine);
+
+        // Act
+        await TickAsync(machine, times: 10);
+
+        // Assert
+        Assert.Contains("Failed to start dependents of fallback target for 'TestPair': Reports", Assert.Single(_failedOperations));
+        Assert.Empty(_failures);
+    }
+
     // [B]OUNDARY: If the restart does not help, the cause is probably elsewhere. More restarts could even do harm.
     [Fact]
     public async Task HangingFallback_IsOnlyRestartedOnce_UntilItIsStableAgain()

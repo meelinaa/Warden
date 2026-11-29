@@ -127,6 +127,7 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 - **Growing pauses:** After each failure, the pause doubles, up to 30 minutes. The pauses only start from the beginning once the pair has been healthy for 30 minutes. A service that keeps crashing is therefore not restarted all the time.
 - **No working fallback:** If the fallback has failed, or if Warden cannot start it (`Ping`, `None`), the pauses only grow from 5 seconds to 1 minute. With `None`, Warden simply restarts a failed service.
 - **`Ping` as main:** Warden cannot start it, but returns to it once the URL is available again.
+- **Dependent Windows services:** When Warden stops a service, Windows also stops all services that depend on it. Once the service is stable again, Warden starts those that were running before. If one of them cannot be started, the email "SERVICE RECOVERED" names it. Warden forgets them when it is restarted, but the log contains their names.
 
 > ⚠️ **Both services run at the same time during a recovery.** If that is not possible, for example because both use the same port or would process the same data twice, set `AutomaticRecovery` to `false`. Warden then never starts the main service. To switch back by hand, stop Warden, stop the fallback, start the main service, and then start Warden again. If both services can run at the same time, it is enough to start the main service. Warden notices this and stops the fallback.
 

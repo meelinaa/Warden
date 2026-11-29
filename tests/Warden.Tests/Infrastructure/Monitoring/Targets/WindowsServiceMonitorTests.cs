@@ -358,6 +358,137 @@ public class WindowsServiceMonitorTests
         Assert.Same(error, ex.InnerException);
     }
 
+    /// <summary>
+    /// Creates a service that completes every status change at once.
+    /// </summary>
+    private FakeWindowsService CreateFastService(ServiceControllerStatus status, params string[] runningDependents)
+        => new(_time, status) { ChangeDuration = TimeSpan.Zero, RunningDependents = runningDependents };
+
+    private WindowsServiceMonitor CreateMonitor(Dictionary<string, FakeWindowsService> services)
+        => new("TestService", null, _loggerMock.Object, _httpClient, name => services[name], _time);
+
+    // [R]IGHT: Windows stops dependent services together with the service. They are started again, but only once.
+    [Fact]
+    public async Task StartDependentsAsync_StartsServicesThatWereStopped()
+    {
+        // Arrange
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = CreateFastService(ServiceControllerStatus.Running, "Reports", "Invoices"),
+            ["Reports"] = CreateFastService(ServiceControllerStatus.Stopped),
+            ["Invoices"] = CreateFastService(ServiceControllerStatus.Stopped)
+        };
+        var sut = CreateMonitor(services);
+        await sut.StopAsync();
+        await sut.StartAsync();
+        var requestsBefore = services["Reports"].Requests.Count + services["Invoices"].Requests.Count;
+
+        // Act
+        await sut.StartDependentsAsync();
+        await sut.StartDependentsAsync();
+
+        // Assert
+        Assert.Equal(0, requestsBefore); // The service itself may not be stable yet
+        Assert.Equal(["Start (Stopped)"], services["Reports"].Requests);
+        Assert.Equal(["Start (Stopped)"], services["Invoices"].Requests);
+    }
+
+    // [I]NVERSE: Only services that were stopped together with the service are started
+    [Fact]
+    public async Task StartDependentsAsync_DoesNothing_WhenServiceWasNotStopped()
+    {
+        // Arrange
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = CreateFastService(ServiceControllerStatus.Running, "Reports"),
+            ["Reports"] = CreateFastService(ServiceControllerStatus.Stopped)
+        };
+
+        // Act
+        await CreateMonitor(services).StartDependentsAsync();
+
+        // Assert
+        Assert.Empty(services["Reports"].Requests);
+    }
+
+    // [B]OUNDARY: A dependent service that is already running again, for example because it was started by hand, is left alone
+    [Fact]
+    public async Task StartDependentsAsync_LeavesRunningServicesAlone()
+    {
+        // Arrange
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = CreateFastService(ServiceControllerStatus.Running, "Reports"),
+            ["Reports"] = CreateFastService(ServiceControllerStatus.Running)
+        };
+        var sut = CreateMonitor(services);
+        await sut.StopAsync();
+
+        // Act
+        await sut.StartDependentsAsync();
+
+        // Assert
+        Assert.Empty(services["Reports"].Requests);
+    }
+
+    // [E]RROR: One failed start must not affect the others. The error names the service and the reason. It is not repeated later,
+    // because the service may have been stopped on purpose by then.
+    [Fact]
+    public async Task StartDependentsAsync_StartsOthersAndReportsError_WhenOneFails()
+    {
+        // Arrange
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = CreateFastService(ServiceControllerStatus.Running, "Reports", "Invoices"),
+            ["Reports"] = new FakeWindowsService(_time, ServiceControllerStatus.Stopped)
+            {
+                ChangeDuration = TimeSpan.Zero,
+                StatusAfterStart = ServiceControllerStatus.Stopped
+            },
+            ["Invoices"] = CreateFastService(ServiceControllerStatus.Stopped)
+        };
+        var sut = CreateMonitor(services);
+        await sut.StopAsync();
+
+        // Act
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => sut.StartDependentsAsync());
+        await sut.StartDependentsAsync();
+
+        // Assert
+        Assert.Equal("These services depend on 'TestService' and could not be started: "
+            + "Reports (Service 'Reports' stopped again while it was starting.)", ex.Message);
+        Assert.Single(services["Reports"].Requests);
+        Assert.Equal(["Start (Stopped)"], services["Invoices"].Requests);
+    }
+
+    // [B]OUNDARY: If the first stop fails after Windows has already stopped the dependent services, they must not be forgotten
+    [Fact]
+    public async Task StartDependentsAsync_RemembersServices_FromFailedStop()
+    {
+        // Arrange
+        var service = CreateFastService(ServiceControllerStatus.Running, "Reports");
+        service.ChangeDuration = TimeSpan.MaxValue;
+        var services = new Dictionary<string, FakeWindowsService>
+        {
+            ["TestService"] = service,
+            ["Reports"] = CreateFastService(ServiceControllerStatus.Stopped)
+        };
+        SynchronizationContext.SetSynchronizationContext(null);
+        var sut = CreateMonitor(services);
+        var firstStop = sut.StopAsync();
+        Advance(TimeSpan.FromSeconds(30));
+        await Assert.ThrowsAsync<System.TimeoutException>(() => firstStop);
+        service.ChangeDuration = TimeSpan.Zero;
+
+        // Act
+        await sut.StopAsync();
+        await sut.StartAsync();
+        await sut.StartDependentsAsync();
+
+        // Assert
+        Assert.Equal(["Start (Stopped)"], services["Reports"].Requests);
+    }
+
     // [R]IGHT: StopAsync calls Stop and Refresh until Stopped
     [Fact]
     public async Task StopAsync_StopsServiceAndWaitsForStopped()

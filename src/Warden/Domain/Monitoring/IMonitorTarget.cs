@@ -22,6 +22,12 @@ public interface IMonitorTarget
     Task StopAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// Starts everything that was stopped together with the target, for example dependent Windows services.
+    /// This is called once the target is stable.
+    /// </summary>
+    Task StartDependentsAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+    /// <summary>
     /// Checks the health status of the target.
     /// </summary>
     /// <exception cref="OperationCanceledException">
