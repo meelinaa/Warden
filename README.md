@@ -29,7 +29,7 @@ Warden is a background service built with **.NET 10**. It monitors the health of
 
 ## ⚙️ Configuration
 
-Warden is driven by `appsettings.json`:
+Warden is driven by `appsettings.json` in its own folder, no matter in which folder it is started:
 
 ```json
 "MonitorSettings": {

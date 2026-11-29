@@ -11,7 +11,13 @@ using Warden.Infrastructure.Maintenance;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Notifications;
 
-WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
+// The settings are next to the app. By default, they would be read from the current folder, which depends on how
+// Warden is started. In the wrong folder, Warden would start without settings and monitor nothing.
+WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
 builder.AddWardenLogging();
 
 // Uses the local Docker: a named pipe on Windows and a Unix socket on Linux.

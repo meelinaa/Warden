@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,6 +29,23 @@ public class ConfigurationTests
         // Assert
         Assert.Equal(["OrderService", "GooglePing"], settings.MonitorPairs.Select(pair => pair.Name));
         Assert.Null(result.FailureMessage);
+    }
+
+    // [R]IGHT: The settings are next to the app. The current folder depends on how Warden is started, for example it is "/"
+    // for systemd. There, Warden would not find its settings and would monitor nothing.
+    [Fact]
+    public void Configuration_IsReadFromAppFolder_NotFromCurrentFolder()
+    {
+        // Arrange: By default, .NET reads the settings from the current folder
+        using var otherFolder = new OtherCurrentFolder();
+        using var baseFactory = new WardenApplicationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
+
+        // Act
+        var pairs = factory.Services.GetRequiredService<IConfiguration>().GetSection("MonitorSettings:MonitorPairs").GetChildren();
+
+        // Assert
+        Assert.Equal(["OrderService", "GooglePing"], pairs.Select(pair => pair["Name"]));
     }
 
     // [R]IGHT: The password must not be in appsettings.json, so it can come from somewhere else, for example an environment variable.
