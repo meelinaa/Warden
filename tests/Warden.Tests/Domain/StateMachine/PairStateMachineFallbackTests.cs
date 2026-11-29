@@ -205,6 +205,47 @@ public class PairStateMachineFallbackTests
         Assert.Empty(_failures);
     }
 
+    // [B]OUNDARY: Once the main service is back, a failed fallback is not started again
+    [Fact]
+    public async Task FailedFallback_IsNotStartedAgain_WhenMainServiceIsBack()
+    {
+        // Arrange
+        var machine = await CreateHealthyPairAsync();
+        _fallback.StartError = new Exception("port in use");
+        await FailOverAsync(machine);
+
+        // Act: The next start attempt would be due in this check
+        _main.Status = HealthStatus.Running;
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Equal(PairState.Recovering, machine.CurrentState);
+        Assert.Equal(1, _fallback.Starts);
+    }
+
+    // [C]ROSS-CHECK: Failed checks from an earlier outage do not count in the next one
+    [Fact]
+    public async Task NextFailover_DoesNotCountEarlierFallbackFailures()
+    {
+        // Arrange: First outage with two failed checks of the fallback, one below the threshold
+        var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 1);
+        await FailOverAsync(machine);
+        _fallback.Status = HealthStatus.Crashed;
+        await TickAsync(machine, times: 2);
+        _main.Status = HealthStatus.Running;
+        await TickAsync(machine, times: 2); // Recovering, then Healthy
+        Assert.Equal(PairState.Healthy, machine.CurrentState);
+
+        // Act: Second outage, in which the fallback starts slowly
+        _fallback.StatusAfterStart = HealthStatus.Crashed;
+        await FailOverAsync(machine);
+        await TickAsync(machine); // Only the first failed check in this outage
+
+        // Assert
+        Assert.Empty(_failures);
+        Assert.Equal(2, _fallback.Starts); // One start per failover
+    }
+
     // [C]ROSS-CHECK: A later failover starts with a clean slate and reports a new failure again
     [Fact]
     public async Task NextFailover_ReportsFallbackFailureAgain_AndStartsWithoutPause()
