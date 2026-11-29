@@ -190,12 +190,31 @@ public class WindowsServiceMonitorTests
         Assert.Equal(ServiceControllerStatus.Stopped, service.Status);
     }
 
+    // [R]IGHT: Windows cannot start a paused service, because it still counts as running. It has to be continued.
+    [Fact]
+    public async Task StartAsync_ContinuesPausedService()
+    {
+        // Arrange
+        var service = new FakeWindowsService(_time, ServiceControllerStatus.Paused);
+
+        // Act
+        var task = RunAsync("start", service);
+        Advance(TimeSpan.FromSeconds(2));
+
+        // Assert
+        Assert.True(task.IsCompleted);
+        await task;
+        Assert.Equal(["Continue (Paused)"], service.Requests);
+        Assert.Equal(ServiceControllerStatus.Running, service.Status);
+    }
+
     // [B]OUNDARY: During a status change, a service accepts no requests. The monitor waits until the change is complete.
     [Theory]
     [InlineData("stop", ServiceControllerStatus.StartPending, ServiceControllerStatus.Running, "Stop (Running)")]
     [InlineData("stop", ServiceControllerStatus.ContinuePending, ServiceControllerStatus.Running, "Stop (Running)")]
     [InlineData("stop", ServiceControllerStatus.PausePending, ServiceControllerStatus.Paused, "Stop (Paused)")]
     [InlineData("start", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped, "Start (Stopped)")]
+    [InlineData("start", ServiceControllerStatus.PausePending, ServiceControllerStatus.Paused, "Continue (Paused)")]
     public async Task Operation_WaitsForStatusChange_BeforeSendingRequest(string operation, ServiceControllerStatus change,
         ServiceControllerStatus nextStatus, string expectedRequest)
     {
@@ -267,6 +286,8 @@ public class WindowsServiceMonitorTests
     [InlineData("stop", ServiceControllerStatus.ContinuePending)]
     [InlineData("start", ServiceControllerStatus.StartPending)]
     [InlineData("start", ServiceControllerStatus.StopPending)]
+    [InlineData("start", ServiceControllerStatus.PausePending)]
+    [InlineData("start", ServiceControllerStatus.ContinuePending)]
     public async Task Operation_ThrowsTimeoutException_WhenStatusChangeHangs(string operation, ServiceControllerStatus change)
     {
         // Arrange
@@ -323,6 +344,7 @@ public class WindowsServiceMonitorTests
     // [E]RROR: Windows only names the reason in the inner exception, but the alert has to show it
     [Theory]
     [InlineData("start", ServiceControllerStatus.Stopped, "Cannot start service 'TestService' on computer '.'.")]
+    [InlineData("start", ServiceControllerStatus.Paused, "Cannot resume 'TestService' service on computer '.'.")]
     [InlineData("stop", ServiceControllerStatus.Running, "Cannot stop 'TestService' service on computer '.'.")]
     public async Task Operation_NamesReason_WhenWindowsRejectsRequest(string operation, ServiceControllerStatus status, string windowsMessage)
     {
@@ -330,6 +352,7 @@ public class WindowsServiceMonitorTests
         var error = new InvalidOperationException(windowsMessage, new Win32Exception(5, "Access is denied."));
         _controllerMock.Setup(c => c.Status).Returns(status);
         _controllerMock.Setup(c => c.Start()).Throws(error);
+        _controllerMock.Setup(c => c.Continue()).Throws(error);
         _controllerMock.Setup(c => c.Stop()).Throws(error);
 
         // Act

@@ -34,6 +34,8 @@ public sealed class FakeWindowsService(TimeProvider time, ServiceControllerStatu
 
     public void Stop() => HandleRequest("Stop", ServiceControllerStatus.StopPending, ServiceControllerStatus.Stopped);
 
+    public void Continue() => HandleRequest("Continue", ServiceControllerStatus.ContinuePending, ServiceControllerStatus.Running);
+
     public void Refresh()
     {
         if (_nextStatus is { } next && time.GetUtcNow() - _changeStarted >= ChangeDuration)

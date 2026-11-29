@@ -27,7 +27,13 @@ public class DockerServiceMonitorTests
         _httpClient = new HttpClient(); // HealthCheckUrl will be null to bypass HTTP ping
 
         _sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, _loggerMock.Object, _httpClient);
+        SetupContainer("exited");
     }
+
+    private void SetupContainer(string status)
+        => _containerOpsMock
+            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = status } });
 
     // [R]IGHT: Status "running" returns Running
     [Fact]
@@ -142,6 +148,22 @@ public class DockerServiceMonitorTests
 
         // Assert
         _containerOpsMock.Verify(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Once);
+        _containerOpsMock.Verify(c => c.UnpauseContainerAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // [R]IGHT: Docker refuses to start a paused container, so it has to be unpaused instead
+    [Fact]
+    public async Task StartAsync_UnpausesPausedContainer()
+    {
+        // Arrange
+        SetupContainer("paused");
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+
+        // Assert
+        _containerOpsMock.Verify(c => c.UnpauseContainerAsync("test-container", It.IsAny<CancellationToken>()), Times.Once);
+        _containerOpsMock.Verify(c => c.StartContainerAsync(It.IsAny<string>(), It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // [E]RROR: The message contains the cause, because it is also used in the alert mail

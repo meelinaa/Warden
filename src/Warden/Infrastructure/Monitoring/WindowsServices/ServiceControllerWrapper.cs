@@ -12,6 +12,8 @@ public class ServiceControllerWrapper(string serviceName) : IServiceControllerWr
 
     public void Stop() => _controller.Stop();
 
+    public void Continue() => _controller.Continue();
+
     public void Refresh() => _controller.Refresh();
 
     public void Dispose()

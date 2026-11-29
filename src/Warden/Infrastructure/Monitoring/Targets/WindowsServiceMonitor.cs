@@ -80,7 +80,10 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             }
 
             _logger.LogInformation("Attempting to start service {ServiceName}...", _serviceName);
-            serviceController.Start();
+            if (status == ServiceControllerStatus.Paused)
+                serviceController.Continue(); // Start would fail, because a paused service still counts as running.
+            else
+                serviceController.Start();
 
             // A service that fails while it is starting goes back to Stopped.
             status = await WaitForAsync(serviceController, s => s is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped, ct);

@@ -55,7 +55,13 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
         {
             _logger.LogInformation("Starting container {ContainerName}", _containerName);
             using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10)); // 10s timeout for starting the container
-            await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), timeoutCts.Token); // Intentionally not using ct here: a Warden shutdown must not abort a container start mid-operation.
+            // Intentionally not using ct here: a Warden shutdown must not abort a container start mid-operation.
+            ContainerInspectResponse inspect = await _client.Containers.InspectContainerAsync(_containerName, timeoutCts.Token);
+
+            if (inspect.State.Status == "paused")
+                await _client.Containers.UnpauseContainerAsync(_containerName, timeoutCts.Token); // Docker refuses to start a paused container.
+            else
+                await _client.Containers.StartContainerAsync(_containerName, new ContainerStartParameters(), timeoutCts.Token);
         }
         catch (Exception ex)
         {
