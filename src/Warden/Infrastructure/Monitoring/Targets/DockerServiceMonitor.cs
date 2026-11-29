@@ -39,13 +39,17 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
             switch (inspect.State.Status)
             {
                 case "running":
-                    return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _containerName, _healthCheckUrl, _httpClient, ct);
+                    return await CheckRunningContainerAsync(inspect.State.Health?.Status, ct);
                 case "paused":
                     return HealthStatus.Paused;
+                case "created":
                 case "exited":
+                case "removing": // Docker only reports this once the container is no longer running.
                     return HealthStatus.Stopped;
+                case "restarting": // The container has crashed, and Docker waits before it starts it again.
+                case "dead": // Docker could not remove the container completely. It cannot be started again.
                 default:
-                    _logger.LogWarning("Container {ContainerName} is in an unexpected state: {Status}", _containerName, inspect.State.Status);
+                    _logger.LogWarning("Container {ContainerName} has failed (Docker status: {Status})", _containerName, inspect.State.Status);
                     return HealthStatus.Crashed;
             }
         }
@@ -60,6 +64,23 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
             return HealthStatus.Crashed;
         }
     }       
+
+    /// <summary>
+    /// Checks a container that is running. If it has its own Docker health check, both that check and the health check URL must succeed.
+    /// </summary>
+    private async Task<HealthStatus> CheckRunningContainerAsync(string? dockerHealth, CancellationToken ct)
+    {
+        switch (dockerHealth)
+        {
+            case "starting": // Docker does not know yet whether the container is healthy.
+                return HealthStatus.StartPending;
+            case "unhealthy":
+                _logger.LogWarning("Container {ContainerName} is running, but its Docker health check fails", _containerName);
+                return HealthStatus.Crashed;
+            default: // The container is healthy or has no Docker health check.
+                return await HealthCheckHelper.CheckUrlHealthAsync(_logger, _containerName, _healthCheckUrl, _httpClient, ct);
+        }
+    }
 
     /// <inheritdoc/>
     /// <remarks>Ignores <paramref name="ct"/>, because stopping Warden must not abort a start that has already begun.</remarks>

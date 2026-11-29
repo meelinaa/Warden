@@ -6,6 +6,7 @@ using Moq;
 using System.Net;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Monitoring.Targets;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Monitoring.Targets;
 
@@ -32,12 +33,12 @@ public class DockerServiceMonitorTests
         SetupContainer("exited");
     }
 
-    private void SetupContainer(string status, TimeSpan? stopTimeout = null)
+    private void SetupContainer(string status, TimeSpan? stopTimeout = null, string? health = null)
         => _containerOpsMock
             .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ContainerInspectResponse
             {
-                State = new ContainerState { Status = status },
+                State = new ContainerState { Status = status, Health = health is null ? null : new Health { Status = health } },
                 Config = new Config { StopTimeout = stopTimeout }
             });
 
@@ -51,64 +52,67 @@ public class DockerServiceMonitorTests
         return request.Task;
     }
 
-    // [R]IGHT: Status "running" returns Running
-    [Fact]
-    public async Task CheckHealthAsync_ReturnsRunning_WhenContainerIsRunning()
+    // [R]IGHT: Every Docker status is translated. Only a failed container causes a warning, a stopped fallback is normal.
+    [Theory]
+    [InlineData("running", HealthStatus.Running, false)]
+    [InlineData("paused", HealthStatus.Paused, false)]
+    [InlineData("created", HealthStatus.Stopped, false)]
+    [InlineData("exited", HealthStatus.Stopped, false)]
+    [InlineData("removing", HealthStatus.Stopped, false)]
+    [InlineData("restarting", HealthStatus.Crashed, true)]
+    [InlineData("dead", HealthStatus.Crashed, true)]
+    [InlineData("something new", HealthStatus.Crashed, true)]
+    public async Task CheckHealthAsync_TranslatesDockerStatus(string dockerStatus, HealthStatus expected, bool expectWarning)
     {
         // Arrange
-        var response = new ContainerInspectResponse
-        {
-            State = new ContainerState { Status = "running" }
-        };
-        _containerOpsMock
-            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(response);
+        var logger = new CapturingLogger<DockerServiceMonitor>();
+        var sut = new DockerServiceMonitor(_clientMock.Object, "test-container", null, logger, _httpClient);
+        SetupContainer(dockerStatus);
 
         // Act
-        var result = await _sut.CheckHealthAsync(CancellationToken.None);
+        var result = await sut.CheckHealthAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Running, result);
+        Assert.Equal(expected, result);
+        Assert.Equal(expectWarning, logger.Entries.Any(e => e.Level >= LogLevel.Warning));
     }
 
-    // [B]OUNDARY: Status "paused" returns Paused
-    [Fact]
-    public async Task CheckHealthAsync_ReturnsPaused_WhenContainerIsPaused()
+    // [R]IGHT: If the container has its own Docker health check, its result counts
+    [Theory]
+    [InlineData(null, HealthStatus.Running)]
+    [InlineData("none", HealthStatus.Running)]
+    [InlineData("healthy", HealthStatus.Running)]
+    [InlineData("starting", HealthStatus.StartPending)]
+    [InlineData("unhealthy", HealthStatus.Crashed)]
+    public async Task CheckHealthAsync_UsesDockerHealthCheck(string? dockerHealth, HealthStatus expected)
     {
         // Arrange
-        var response = new ContainerInspectResponse
-        {
-            State = new ContainerState { Status = "paused" }
-        };
-        _containerOpsMock
-            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(response);
+        SetupContainer("running", health: dockerHealth);
 
         // Act
         var result = await _sut.CheckHealthAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Paused, result);
+        Assert.Equal(expected, result);
     }
 
-    // [B]OUNDARY: Status "exited" returns Stopped
-    [Fact]
-    public async Task CheckHealthAsync_ReturnsStopped_WhenContainerIsExited()
+    // [C]ROSS-CHECK: Both checks must succeed, the one from Docker and the one for the configured URL
+    [Theory]
+    [InlineData("healthy", HttpStatusCode.OK, HealthStatus.Running)]
+    [InlineData("healthy", HttpStatusCode.ServiceUnavailable, HealthStatus.Crashed)]
+    [InlineData("unhealthy", HttpStatusCode.OK, HealthStatus.Crashed)]
+    public async Task CheckHealthAsync_ChecksDockerHealthAndUrl(string dockerHealth, HttpStatusCode urlResponse, HealthStatus expected)
     {
         // Arrange
-        var response = new ContainerInspectResponse
-        {
-            State = new ContainerState { Status = "exited" }
-        };
-        _containerOpsMock
-            .Setup(c => c.InspectContainerAsync("test-container", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(response);
+        using var httpClient = new HttpClient(new StaticHttpHandler(urlResponse));
+        var sut = new DockerServiceMonitor(_clientMock.Object, "test-container", "http://test.local", _loggerMock.Object, httpClient);
+        SetupContainer("running", health: dockerHealth);
 
         // Act
-        var result = await _sut.CheckHealthAsync(CancellationToken.None);
+        var result = await sut.CheckHealthAsync(CancellationToken.None);
 
         // Assert
-        Assert.Equal(HealthStatus.Stopped, result);
+        Assert.Equal(expected, result);
     }
 
     public static TheoryData<Exception> DockerErrors => new()

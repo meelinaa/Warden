@@ -84,6 +84,8 @@ With the defaults, the fallback takes over about 10 seconds after the first fail
 
 Errors during a check also count as failed checks, for example if a container is missing or Docker cannot be reached. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
 
+If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its result: `unhealthy` is a failed check. If a `HealthCheckUrl` is configured as well, both checks must succeed. A container that Docker keeps restarting (`restarting`) also counts as failed.
+
 ---
 
 ## 🐳 Local Development (MailHog)
