@@ -11,12 +11,11 @@ using Warden.Infrastructure.Maintenance;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Notifications;
 
-// The settings are next to the app. By default, they would be read from the current folder, which depends on how
-// Warden is started. In the wrong folder, Warden would start without settings and monitor nothing.
+// The settings are next to the app, unless another folder is set. By default, .NET would use the current folder.
 WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
-    ContentRootPath = AppContext.BaseDirectory
+    ContentRootPath = SettingsFolder.Find(args)
 });
 builder.AddWardenLogging();
 

@@ -39,7 +39,7 @@ This file lists the important changes for everyone who uses Warden. The format f
 - Docker gets enough time to stop a container, for example a database.
 - Paused services and containers are continued instead of failing to start.
 - Emails name the reason if a service or container cannot be started or stopped.
-- Warden reads its settings from its own folder, no matter in which folder it is started. Before, it could start without any pairs and monitor nothing, for example with systemd.
+- Warden reads its settings from its own folder, no matter in which folder it is started. Another folder can still be set with `--contentRoot`. Before, it could start without any pairs and monitor nothing, for example with systemd.
 - Warden starts again. Before, two mistakes prevented this: Some services could not be created, and a file was missing in the published app.
 
 ### Security

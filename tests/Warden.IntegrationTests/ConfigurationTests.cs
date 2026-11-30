@@ -33,19 +33,56 @@ public class ConfigurationTests
 
     // [R]IGHT: The settings are next to the app. The current folder depends on how Warden is started, for example it is "/"
     // for systemd. There, Warden would not find its settings and would monitor nothing.
+    // The test host always sets a folder, so only tests/smoke-test.sh can check that the app really uses this one.
     [Fact]
-    public void Configuration_IsReadFromAppFolder_NotFromCurrentFolder()
+    public void SettingsFolder_IsAppFolder_NotCurrentFolder()
     {
-        // Arrange: By default, .NET reads the settings from the current folder
+        // Arrange
         using var otherFolder = new OtherCurrentFolder();
+
+        // Act & Assert
+        Assert.Equal(AppContext.BaseDirectory, SettingsFolder.Find([]));
+    }
+
+    // [I]NVERSE: Like for every .NET app, another folder can be set. The command line is the most important source.
+    [Fact]
+    public void SettingsFolder_CanBeSet()
+    {
+        try
+        {
+            // Act
+            Environment.SetEnvironmentVariable("ASPNETCORE_CONTENTROOT", "from-aspnetcore");
+            var fromAspNetCore = SettingsFolder.Find([]);
+            Environment.SetEnvironmentVariable("DOTNET_CONTENTROOT", "from-dotnet");
+            var fromDotNet = SettingsFolder.Find([]);
+            var fromArguments = SettingsFolder.Find(["--urls=http://localhost:5000", "--contentRoot=from-arguments"]);
+
+            // Assert
+            Assert.Equal(("from-aspnetcore", "from-dotnet", "from-arguments"), (fromAspNetCore, fromDotNet, fromArguments));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ASPNETCORE_CONTENTROOT", null);
+            Environment.SetEnvironmentVariable("DOTNET_CONTENTROOT", null);
+        }
+    }
+
+    // [I]NVERSE: If a folder is set, only its settings count. Otherwise, Warden could work with the example pairs next to the app.
+    [Fact]
+    public void Configuration_IsOnlyReadFromOtherFolder_WhenItIsSet()
+    {
+        // Arrange: The test host sets the folder with --contentRoot
+        using var otherFolder = new OtherCurrentFolder();
+        File.WriteAllText("appsettings.json", "{ \"MonitorSettings\": { \"AlertCooldownMinutes\": 7 } }");
         using var baseFactory = new WardenApplicationFactory();
         using var factory = baseFactory.WithWebHostBuilder(builder => builder.UseContentRoot(Directory.GetCurrentDirectory()));
 
         // Act
-        var pairs = factory.Services.GetRequiredService<IConfiguration>().GetSection("MonitorSettings:MonitorPairs").GetChildren();
+        var section = factory.Services.GetRequiredService<IConfiguration>().GetSection("MonitorSettings");
 
         // Assert
-        Assert.Equal(["OrderService", "GooglePing"], pairs.Select(pair => pair["Name"]));
+        Assert.Equal("7", section["AlertCooldownMinutes"]);
+        Assert.Empty(section.GetSection("MonitorPairs").GetChildren());
     }
 
     // [R]IGHT: The password must not be in appsettings.json, so it can come from somewhere else, for example an environment variable.

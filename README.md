@@ -65,7 +65,7 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 
 ## ⚙️ Configuration
 
-Warden is driven by `appsettings.json` in its own folder, no matter in which folder it is started:
+Warden is driven by `appsettings.json` in its own folder, no matter in which folder it is started. Another folder can be set with `--contentRoot=<folder>` or the environment variable `DOTNET_CONTENTROOT`:
 
 ```json
 "MonitorSettings": {
