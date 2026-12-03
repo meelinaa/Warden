@@ -44,6 +44,11 @@ public class PairStateMachine
     public HealthStatus? LastFallbackHealth => Snapshot.FallbackHealth;
 
     /// <summary>
+    /// How often Warden has tried to start or stop something. Only the monitoring loop may use it.
+    /// </summary>
+    public int OperationCount { get; private set; }
+
+    /// <summary>
     /// Reports everything that happens to the pair. The handlers are called one after another, and Warden waits for them.
     /// </summary>
     public event Func<PairEvent, Task>? OnEventAsync;
@@ -468,6 +473,7 @@ public class PairStateMachine
     /// </summary>
     private async Task<Exception?> TryAsync(string operation, Func<Task> action)
     {
+        OperationCount++;
         try
         {
             await action();

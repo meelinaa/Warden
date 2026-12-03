@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Moq.Protected;
 using System.Net;
@@ -117,19 +118,23 @@ public class HttpPingMonitorTests
         Assert.IsType<HttpRequestException>(entry.Exception);
     }
 
-    // [B]OUNDARY: An HTTP timeout also ends with a cancellation, but it is a failed check
+    // [B]OUNDARY: A URL that does not answer in time is a failed check
     [Fact]
-    public async Task CheckHealthAsync_ReturnsCrashed_OnHttpTimeout()
+    public async Task CheckHealthAsync_ReturnsCrashed_AfterTimeLimit()
     {
         // Arrange
-        using var httpClient = new HttpClient(new HangingHttpHandler()) { Timeout = TimeSpan.FromMilliseconds(50) };
-        var sut = new HttpPingMonitor("http://test.com", _loggerMock.Object, httpClient);
+        var time = new FakeTimeProvider();
+        var handler = new HangingHttpHandler();
+        using var httpClient = new HttpClient(handler);
+        var sut = new HttpPingMonitor("http://test.com", _loggerMock.Object, httpClient, time);
 
         // Act
-        var result = await sut.CheckHealthAsync(CancellationToken.None);
+        var check = sut.CheckHealthAsync(CancellationToken.None);
+        await handler.WaitForRequestAsync();
+        time.Advance(TimeSpan.FromSeconds(5));
 
         // Assert
-        Assert.Equal(HealthStatus.Crashed, result);
+        Assert.Equal(HealthStatus.Crashed, await check.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [E]RROR: A cancellation by the caller (Warden is stopping) is not a failed check

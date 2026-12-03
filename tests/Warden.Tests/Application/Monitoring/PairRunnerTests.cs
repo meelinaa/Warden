@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Warden.Application.Configuration;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
 using Warden.Infrastructure.Monitoring.Targets;
@@ -332,6 +333,92 @@ public class PairRunnerTests : MonitoringTests
 
         // Assert
         Assert.Equal((1, 2), (checksBeforeInterval, checks));
+    }
+
+    // [R]IGHT: The checks begin at regular intervals, so a service that hangs does not delay the failover.
+    // [B]OUNDARY: If a check takes longer than the interval, the next one follows at once.
+    [Theory]
+    [InlineData(10, new double[] { 0, 30, 60, 90 })]
+    [InlineData(45, new double[] { 0, 45, 90, 135 })]
+    public async Task RunAsync_ChecksRegularly_NoMatterHowLongACheckTakes(int checkSeconds, double[] expected)
+    {
+        // Arrange: Without the context of the test runner, the loop continues directly when the clock moves
+        SynchronizationContext.SetSynchronizationContext(null);
+        var checks = new List<double>();
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            checks.Add((_time.GetUtcNow() - _time.Start).TotalSeconds);
+            await Task.Delay(TimeSpan.FromSeconds(checkSeconds), _time);
+            return HealthStatus.Running;
+        });
+        UseTargets(mainMock.Object, new NoOpMonitor());
+        _pair.HealthCheckIntervalSeconds = 30;
+
+        // Act
+        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        for (var second = 0; checks.Count < expected.Length && second < 200; second++)
+            _time.Advance(TimeSpan.FromSeconds(1));
+
+        // Assert
+        Assert.Equal(expected, checks);
+    }
+
+    // [R]IGHT: If the main service hangs, every check takes 5 seconds. With the defaults, the fallback still takes over
+    // after three checks, so after 15 seconds.
+    [Fact]
+    public async Task RunAsync_FailsOverAfter15Seconds_WhenMainServiceHangs()
+    {
+        // Arrange
+        SynchronizationContext.SetSynchronizationContext(null);
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), _time);
+            return HealthStatus.Crashed;
+        });
+        var fallbackStartedAfter = -1.0;
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped) { OnStart = () => fallbackStartedAfter = (_time.GetUtcNow() - _time.Start).TotalSeconds };
+        UseTargets(mainMock.Object, fallback);
+        _pair.HealthCheckIntervalSeconds = new MonitorPairConfig().HealthCheckIntervalSeconds;
+
+        // Act
+        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        for (var second = 0; fallback.Starts == 0 && second < 60; second++)
+            _time.Advance(TimeSpan.FromSeconds(1));
+
+        // Assert
+        Assert.Equal(15, fallbackStartedAfter);
+    }
+
+    // [B]OUNDARY: After Warden has started or stopped a service, the next check only follows after the whole interval.
+    // Otherwise, a fallback that has just been started would have less time to get ready. This also applies to a long failover.
+    [Theory]
+    [InlineData(20, new double[] { 0, 50, 80, 110 })]
+    [InlineData(100, new double[] { 0, 130, 160, 190 })]
+    public async Task RunAsync_WaitsForTheWholeInterval_AfterAFailover(int failoverSeconds, double[] expected)
+    {
+        // Arrange: Stopping the main service takes a while
+        SynchronizationContext.SetSynchronizationContext(null);
+        var checks = new List<double>();
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Returns(() => Task.Delay(TimeSpan.FromSeconds(failoverSeconds), _time));
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+        {
+            checks.Add((_time.GetUtcNow() - _time.Start).TotalSeconds);
+            return HealthStatus.Crashed;
+        });
+        UseTargets(mainMock.Object, new FakeMonitorTarget(HealthStatus.Stopped));
+        (_pair.HealthCheckIntervalSeconds, _pair.FailureThreshold, _pair.AutomaticRecovery) = (30, 1, false);
+
+        // Act
+        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        for (var second = 0; checks.Count < expected.Length && second < 300; second++)
+            _time.Advance(TimeSpan.FromSeconds(1));
+
+        // Assert
+        Assert.Equal(expected, checks);
+        Assert.Equal(PairState.FallbackActive, Snapshot?.State);
     }
 
     // [E]RROR: An unexpected error in a tick is logged and does not end the monitoring

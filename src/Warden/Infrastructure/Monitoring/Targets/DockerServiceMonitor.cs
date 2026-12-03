@@ -89,7 +89,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
             case "unhealthy":
                 return new CheckReport(HealthStatus.Crashed, "Its Docker health check fails.");
             default: // The container is healthy or has no Docker health check.
-                return await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, ct);
+                return await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, _timeProvider, ct);
         }
     }
 

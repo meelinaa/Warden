@@ -52,7 +52,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             ServiceControllerStatus status = serviceController.Status;
             return status switch
             {
-                ServiceControllerStatus.Running => await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, ct),
+                ServiceControllerStatus.Running => await HealthCheckHelper.CheckUrlHealthAsync(_healthCheckUrl, _httpClient, _timeProvider, ct),
                 ServiceControllerStatus.Stopped => new CheckReport(HealthStatus.Stopped),
                 ServiceControllerStatus.Paused => new CheckReport(HealthStatus.Paused),
                 ServiceControllerStatus.StartPending => new CheckReport(HealthStatus.StartPending),

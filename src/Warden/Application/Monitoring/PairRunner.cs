@@ -37,17 +37,39 @@ public class PairRunner
     }
 
     /// <summary>
-    /// Checks the pair again and again. Once Warden is stopped, the services are brought into a safe state, and the last emails are sent.
+    /// Checks the pair at regular intervals, no matter how long a check takes. Once Warden is stopped,
+    /// the services are brought into a safe state, and the last emails are sent.
     /// </summary>
     /// <param name="ct">Cancelled when Warden is stopped.</param>
     public async Task RunAsync(CancellationToken ct)
     {
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", _stateMachine.Name);
-        while (!ct.IsCancellationRequested)
+        PeriodicTimer timer = new(_interval, _timeProvider);
+        try
         {
-            await CheckAsync(ct);
-            _alerts.SendDueSummary();
-            await Task.Delay(_interval, _timeProvider, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            do
+            {
+                int operations = _stateMachine.OperationCount;
+                await CheckAsync(ct);
+                _alerts.SendDueSummary();
+
+                // If Warden has just started or stopped a service, it gets the whole interval to get ready. The old timer
+                // could end earlier, or even at once after a long failover.
+                if (_stateMachine.OperationCount != operations)
+                {
+                    timer.Dispose();
+                    timer = new PeriodicTimer(_interval, _timeProvider);
+                }
+            }
+            while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Warden is stopping, so there are no further checks.
+        }
+        finally
+        {
+            timer.Dispose();
         }
 
         await _stateMachine.ShutDownAsync();

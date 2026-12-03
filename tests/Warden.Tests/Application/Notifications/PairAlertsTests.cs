@@ -345,7 +345,7 @@ public class PairAlertsTests
     {
         // Arrange
         var notifier = new SmtpEmailNotifier(Options.Create(new MonitorSettings()), NullLogger<SmtpEmailNotifier>.Instance,
-            () => throw new IOException("SMTP down"), _ => TimeSpan.Zero);
+            () => throw new IOException("SMTP down"), new ImpatientTimeProvider());
         var sut = new PairAlerts("TestPair", Cooldown, notifier, _logger, _time);
 
         // Act

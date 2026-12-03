@@ -31,7 +31,7 @@ public class SmtpEmailNotifierServerTests
         {
             ServerCertificateValidationCallback = (_, certificate, _, _) => certificate?.GetCertHashString() == server.Certificate.Thumbprint
         };
-        var sut = new SmtpEmailNotifier(Options.Create(settings), _logger, createClient, _ => TimeSpan.Zero);
+        var sut = new SmtpEmailNotifier(Options.Create(settings), _logger, createClient, new ImpatientTimeProvider());
 
         Task RunAsync() => onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
         var error = await Record.ExceptionAsync(() => RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));

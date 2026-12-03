@@ -1,6 +1,7 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using System.Net;
 using System.ServiceProcess;
@@ -18,6 +19,7 @@ public class MonitorTargetFactoryTests
     private readonly Mock<IDockerClient> _dockerClientMock;
     private readonly Mock<IHttpClientFactory> _httpClientFactoryMock;
     private readonly StaticHttpHandler _httpHandler = new(HttpStatusCode.OK);
+    private readonly FakeTimeProvider _time = new();
     private readonly List<string> _serviceNames = [];
     private readonly MonitorTargetFactory _sut;
 
@@ -31,7 +33,7 @@ public class MonitorTargetFactoryTests
         _httpClientFactoryMock = new Mock<IHttpClientFactory>();
         _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient(_httpHandler));
 
-        _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object, name =>
+        _sut = new MonitorTargetFactory(_loggerFactoryMock.Object, _dockerClientMock.Object, _httpClientFactoryMock.Object, _time, name =>
         {
             _serviceNames.Add(name);
             return new FakeWindowsService(TimeProvider.System, ServiceControllerStatus.Running);
@@ -68,6 +70,33 @@ public class MonitorTargetFactoryTests
             Assert.IsType<WindowsServiceMonitor>(target);
         else
             Assert.Contains("only available on Windows", Assert.IsType<PlatformNotSupportedException>(ex).Message);
+    }
+
+    // [C]ROSS-CHECK: All targets use the clock of Warden. Otherwise, tests could not replace it, and they would have to wait.
+    [Theory]
+    [InlineData("Ping")]
+    [InlineData("Docker")]
+    [InlineData("WindowsService")]
+    public async Task Create_PassesClock_ToTarget(string type)
+    {
+        Assert.SkipUnless(type != "WindowsService" || OperatingSystem.IsWindows(), "Windows services only exist on Windows.");
+
+        // Arrange: The service is running, but its URL does not answer
+        var handler = new HangingHttpHandler();
+        _httpClientFactoryMock.Setup(x => x.CreateClient(It.IsAny<string>())).Returns(new HttpClient(handler));
+        var containers = new Mock<IContainerOperations>();
+        containers.Setup(c => c.InspectContainerAsync("test", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerInspectResponse { State = new ContainerState { Status = "running" } });
+        _dockerClientMock.Setup(c => c.Containers).Returns(containers.Object);
+        var target = _sut.Create(new MonitorTargetConfig { Type = type, ServiceName = "test", ContainerName = "test", HealthCheckUrl = "http://test.local" });
+
+        // Act
+        var check = target.CheckHealthAsync(CancellationToken.None);
+        await handler.WaitForRequestAsync();
+        _time.Advance(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(HealthStatus.Crashed, await check.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [R]IGHT: Happy Path for Docker

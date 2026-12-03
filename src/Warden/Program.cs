@@ -39,11 +39,8 @@ builder.Services.AddSingleton<IEmailNotifier>(services => services.GetRequiredSe
 builder.Services.AddSingleton<IMaintenanceMode>(services =>
     ActivatorUtilities.CreateInstance<MaintenanceFile>(services, Path.Combine(AppContext.BaseDirectory, "maintenance.txt")));
 
-// Configure default HttpClient with a timeout for health checks
-builder.Services.AddHttpClient(Options.DefaultName, client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(5);
-});
+// For health checks. They have their own time limit.
+builder.Services.AddHttpClient();
 
 // Run as a Windows Service
 builder.Services.AddWindowsService(options =>

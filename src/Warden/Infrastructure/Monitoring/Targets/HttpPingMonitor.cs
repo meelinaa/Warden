@@ -8,6 +8,7 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// </summary>
 public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> logger, HttpClient httpClient, TimeProvider? timeProvider = null) : IMonitorTarget
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly TargetLog _log = new(logger, RemoveSecrets(healthCheckUrl), timeProvider ?? TimeProvider.System);
 
     /// <inheritdoc/>
@@ -16,7 +17,7 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
     /// <inheritdoc/>
     public async Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
-        CheckReport report = await HealthCheckHelper.CheckUrlHealthAsync(healthCheckUrl, httpClient, ct);
+        CheckReport report = await HealthCheckHelper.CheckUrlHealthAsync(healthCheckUrl, httpClient, _timeProvider, ct);
         _log.WriteCheck(report);
         return report.Status;
     }

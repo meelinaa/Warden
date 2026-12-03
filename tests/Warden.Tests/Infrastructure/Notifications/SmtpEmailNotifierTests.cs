@@ -36,7 +36,8 @@ public class SmtpEmailNotifierTests
                    .ReturnsAsync("OK");
     }
 
-    private SmtpEmailNotifier CreateNotifier() => new(Options.Create(_settings), _logger, () => _clientMock.Object, _ => TimeSpan.Zero);
+    private SmtpEmailNotifier CreateNotifier(TimeProvider? time = null)
+        => new(Options.Create(_settings), _logger, () => _clientMock.Object, time ?? new ImpatientTimeProvider());
 
     /// <summary>
     /// Lets the first attempts to connect fail.
@@ -196,17 +197,18 @@ public class SmtpEmailNotifierTests
                        ct.Register(() => connection.SetCanceled(ct));
                        return connection.Task;
                    });
-        var sut = new SmtpEmailNotifier(Options.Create(_settings), _logger, () => _clientMock.Object, _ => TimeSpan.Zero, time);
+        var sut = CreateNotifier(time);
 
         // Act & Assert
         var sending = onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
         time.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
-        VerifyConnectionAttempts(1);
+        Assert.Empty(_logger.Entries);
 
         time.Advance(TimeSpan.FromTicks(1));
-        await Wait.UntilAsync(() => _clientMock.Invocations.Count(i => i.Method.Name == nameof(ISmtpClient.ConnectAsync)) == 2);
+        await Wait.UntilAsync(() => _logger.Entries.Count > 0);
         Assert.False(sending.IsCompleted);
-        Assert.EndsWith("Reason: The mail server did not finish within 60 seconds.", Assert.Single(_logger.Entries).Message);
+        Assert.Equal("The mail server cannot be used. Retrying (1/3) in 2s. Reason: The mail server did not finish within 60 seconds.",
+            Assert.Single(_logger.Entries).Message);
     }
 
     // [B]OUNDARY: After a short problem, even the last of the three retries is enough
@@ -243,9 +245,9 @@ public class SmtpEmailNotifierTests
         // The log contains one entry for each retry, but no stack traces. Otherwise, a long outage would fill it.
         Assert.Equal(
             [
-                "The mail server cannot be used. Retrying (1/3) in 0s. Reason: Network error",
-                "The mail server cannot be used. Retrying (2/3) in 0s. Reason: Network error",
-                "The mail server cannot be used. Retrying (3/3) in 0s. Reason: Network error"
+                "The mail server cannot be used. Retrying (1/3) in 2s. Reason: Network error",
+                "The mail server cannot be used. Retrying (2/3) in 4s. Reason: Network error",
+                "The mail server cannot be used. Retrying (3/3) in 8s. Reason: Network error"
             ],
             _logger.Entries.Select(e => e.Message));
         Assert.All(_logger.Entries, e => Assert.Null(e.Exception));
@@ -320,14 +322,29 @@ public class SmtpEmailNotifierTests
         Assert.Empty(_logger.Entries);
     }
 
-    // [R]IGHT: The pauses become longer, so a short problem has enough time to pass
+    // [B]OUNDARY: The pauses become longer, so a short problem has enough time to pass. They take exactly 2, 4 and 8 seconds.
     [Fact]
-    public void GetRetryPause_DoublesEachTime()
+    public async Task SendAlertAsync_Retries_ExactlyAfterGrowingPauses()
     {
+        // Arrange: Without the context of the test runner, the next attempt begins directly when the clock moves
+        SynchronizationContext.SetSynchronizationContext(null);
+        var time = new FakeTimeProvider();
+        var attempts = new List<double>();
+        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SecureSocketOptions>(), It.IsAny<CancellationToken>()))
+                   .Returns(() =>
+                   {
+                       attempts.Add((time.GetUtcNow() - time.Start).TotalSeconds);
+                       return Task.FromException(new IOException("Network error"));
+                   });
+        var sut = CreateNotifier(time);
+
         // Act
-        var pauses = new[] { 1, 2, 3 }.Select(SmtpEmailNotifier.GetRetryPause);
+        var sending = sut.SendAlertAsync("TestPair", "Subject", "Body");
+        for (var i = 0; i < 100 && !sending.IsCompleted; i++)
+            time.Advance(TimeSpan.FromSeconds(0.5));
 
         // Assert
-        Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8)], pauses);
+        await Assert.ThrowsAsync<IOException>(() => sending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal([0, 2, 6, 14], attempts);
     }
 }

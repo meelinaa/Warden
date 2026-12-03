@@ -57,10 +57,11 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **.NET 11 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
 - **Stateless State Machine** – declarative transition configuration with async entry actions
 - **MailKit for SMTP** – recommended by Microsoft instead of `System.Net.Mail.SmtpClient`
-- **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
+- **Polly Resilience Pipeline** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events. They form a closed hierarchy (C# 15), so the compiler reports an event that is not handled.
 - **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
+- **Replaceable clock** – all time limits and pauses use `TimeProvider`, so the tests check exact times without waiting
 
 ---
 
@@ -139,14 +140,14 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 
 | Setting (per pair) | Default | Meaning |
 |--------------------|---------|---------|
-| `HealthCheckIntervalSeconds` | `5` | Pause between two checks in seconds (at least `1`) |
+| `HealthCheckIntervalSeconds` | `5` | How often the pair is checked, in seconds (at least `1`). If a check takes longer, the next one follows at once. After Warden has started or stopped a service, it waits for the whole time, so the service can get ready. |
 | `FailureThreshold` | `3` | Failed checks in a row before the fallback takes over. Until then, the pair is `Degraded` and nothing is switched. With `1`, the first failed check is enough. |
 | `RecoveryThreshold` | `2` | Successful checks in a row in `Recovering` before the fallback is stopped and the pair is `Healthy` again |
 | `PendingTimeoutSeconds` | `60` | How many seconds a target may be changing its status, for example while starting or stopping (at least `1`). After that, every check counts as failed. Use a higher value if a service needs longer to start, or if its Docker health check has a longer start period. |
 | `AutomaticRecovery` | `true` | After a failover, Warden itself starts the main service again. Set it to `false` if both services cannot run at the same time (see [Failover and Recovery](#-failover-and-recovery)). |
 | `RecoveryDelaySeconds` | `60` | Seconds between the failover and the first attempt to start the main service again (at least `1`). The pause doubles after each failure, up to 30 minutes. |
 
-With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for the checks and for stopping the main service.
+A URL must answer within 5 seconds. With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for stopping the main service. If the main service hangs, this takes about 15 seconds in total, because every check needs the full 5 seconds.
 
 Errors during a check also count as failed checks, for example if a container is missing, or if Docker cannot be reached or does not answer within 10 seconds. Use a higher `FailureThreshold` for Docker pairs if a Docker restart should not cause a failover.
 
@@ -451,6 +452,12 @@ Example response:
 **One runner for each pair**
 - `PairRunner` checks one pair at regular intervals and brings its services into a safe state when Warden is stopped. `PairRunnerFactory` creates everything that it needs.
 - `Worker` only starts all runners and reports if a pair cannot be monitored. An error in one pair therefore does not affect the others.
+
+**Regular checks with a replaceable clock**
+- `PeriodicTimer` starts the checks at regular intervals, no matter how long each one takes. With a pause after each check, the failover for a service that hangs would take 25 seconds instead of 15.
+- After Warden has started or stopped something, it creates a new timer. Otherwise, the next check could follow at once, and a service that has just been started would look as if it had failed.
+- All time limits and pauses use `TimeProvider`, including the retries of Polly. The tests replace it with a fake clock and check exact times.
+- An architecture test reads the metadata of `Warden.dll` and fails if any code uses the real clock, for example `DateTime.UtcNow` or `Task.Delay` without a `TimeProvider`.
 
 **Fire-and-forget for email dispatch**
 - If awaited, an email could block the monitoring tick for more than 4 minutes: up to 4 attempts of 1 minute each, plus the pauses (2s + 4s + 8s)

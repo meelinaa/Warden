@@ -21,53 +21,60 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// </summary>
     private static readonly TimeSpan AttemptTimeout = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// How often an attempt is repeated. The pauses before the retries take 2, 4 and 8 seconds.
+    /// </summary>
+    private const int MaxRetries = 3;
+
     private readonly IOptions<MonitorSettings> _options;
     private readonly ILogger<SmtpEmailNotifier> _logger;
-    private readonly AsyncRetryPolicy _retryPolicy;
+    private readonly ResiliencePipeline _retries;
     private readonly Func<ISmtpClient> _clientFactory;
     private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// Initializes a new instance of the SmtpEmailNotifier class.
-    /// Configures the Polly retry policy for resilient email sending.
+    /// Configures the Polly pipeline that repeats a failed attempt.
     /// </summary>
     /// <param name="clientFactory">Creates the client for each attempt. Only tests need to replace it.</param>
-    /// <param name="retryPause">Returns the pause before each retry. Only tests need to replace it.</param>
+    /// <param name="timeProvider">Clock for the time limit and the pauses. Only tests need to replace it.</param>
     public SmtpEmailNotifier(IOptions<MonitorSettings> options, ILogger<SmtpEmailNotifier> logger,
-        Func<ISmtpClient>? clientFactory = null, Func<int, TimeSpan>? retryPause = null, TimeProvider? timeProvider = null)
+        Func<ISmtpClient>? clientFactory = null, TimeProvider? timeProvider = null)
     {
         _options = options;
         _logger = logger;
         _clientFactory = clientFactory ?? (() => new SmtpClient());
         _timeProvider = timeProvider ?? TimeProvider.System;
 
-        // Retry policy: 3 retries, exponential backoff (2s, 4s, 8s)
-        // A failed login is not repeated, because too many of them could lock the account. A rejected email would be rejected again.
-        // A check is only cancelled when Warden is stopped.
-        _retryPolicy = Policy
-            .Handle<Exception>(ex => ex is not (AuthenticationException or EmailRejectedException or OperationCanceledException))
-            .WaitAndRetryAsync(
-                retryCount: 3,
-                sleepDurationProvider: retryPause ?? GetRetryPause,
-                onRetry: (exception, timeSpan, retryCount, context) =>
+        _retries = new ResiliencePipelineBuilder { TimeProvider = _timeProvider }
+            .AddRetry(new RetryStrategyOptions
+            {
+                MaxRetryAttempts = MaxRetries,
+                Delay = TimeSpan.FromSeconds(2),
+                BackoffType = DelayBackoffType.Exponential,
+                // A failed login is not repeated, because too many of them could lock the account. A rejected email would be rejected again.
+                // A check is only cancelled when Warden is stopped.
+                ShouldHandle = new PredicateBuilder().Handle<Exception>(ex => ex is not (AuthenticationException or EmailRejectedException or OperationCanceledException)),
+                OnRetry = retry =>
                 {
-                    _logger.LogWarning("The mail server cannot be used. Retrying ({RetryCount}/3) in {Delay}s. Reason: {Error}",
-                        retryCount, timeSpan.TotalSeconds, exception.Message);
-                });
+                    _logger.LogWarning("The mail server cannot be used. Retrying ({RetryCount}/{MaxRetries}) in {Delay}s. Reason: {Error}",
+                        retry.AttemptNumber + 1, MaxRetries, retry.RetryDelay.TotalSeconds, retry.Outcome.Exception?.Message);
+                    return default;
+                }
+            })
+            .Build();
     }
-
-    internal static TimeSpan GetRetryPause(int retry) => TimeSpan.FromSeconds(Math.Pow(2, retry));
 
     /// <summary>
     /// Asynchronously sends an email alert using the configured SMTP settings.
-    /// Retries automatically on failure according to the configured Polly policy.
+    /// Retries automatically on failure according to the configured Polly pipeline.
     /// If the last retry fails as well, its error is thrown, so the caller knows that the alert has not been sent.
     /// </summary>
     public async Task SendAlertAsync(string pairName, string subject, string message)
     {
         SmtpSettings smtpConfig = _options.Value.Smtp;
 
-        await _retryPolicy.ExecuteAsync(async () =>
+        await _retries.ExecuteAsync(async _ =>
         {
             MimeMessage email = new();
             email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
@@ -86,8 +93,8 @@ public class SmtpEmailNotifier : IEmailNotifier
 
     /// <inheritdoc/>
     /// <remarks>Retries automatically on failure, like <see cref="SendAlertAsync"/>.</remarks>
-    public Task CheckConnectionAsync(CancellationToken ct)
-        => _retryPolicy.ExecuteAsync(token => UseServerAsync((_, _) => Task.CompletedTask, token), ct);
+    public async Task CheckConnectionAsync(CancellationToken ct)
+        => await _retries.ExecuteAsync(async token => await UseServerAsync((_, _) => Task.CompletedTask, token), ct);
 
     /// <summary>
     /// Connects to the mail server, logs in if this is configured, and then performs the action.
