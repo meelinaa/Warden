@@ -3,6 +3,7 @@
     <Project Path="src/Warden/Warden.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Warden.ArchitectureTests/Warden.ArchitectureTests.csproj" />
     <Project Path="tests/Warden.IntegrationTests/Warden.IntegrationTests.csproj" />
     <Project Path="tests/Warden.Tests/Warden.Tests.csproj" Id="406f3531-8f6b-4f0c-abe7-28ead4de3b44" />
   </Folder>

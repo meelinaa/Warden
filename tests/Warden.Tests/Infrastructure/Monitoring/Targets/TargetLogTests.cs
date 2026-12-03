@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Time.Testing;
 using Warden.Domain.Monitoring;
-using Warden.Infrastructure.Monitoring;
+using Warden.Infrastructure.Monitoring.Targets;
 using Warden.Tests.TestDoubles;
 
-namespace Warden.Tests.Infrastructure.Monitoring;
+namespace Warden.Tests.Infrastructure.Monitoring.Targets;
 
 public class TargetLogTests
 {

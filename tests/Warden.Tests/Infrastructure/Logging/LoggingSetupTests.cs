@@ -7,7 +7,7 @@ using Microsoft.Extensions.Options;
 using Serilog.Extensions.Logging;
 using Warden.Domain.Monitoring;
 using Warden.Infrastructure.Logging;
-using Warden.Infrastructure.Monitoring;
+using Warden.Infrastructure.Monitoring.Targets;
 using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Infrastructure.Logging;

@@ -1,6 +1,6 @@
 using Warden.Domain.Monitoring;
 
-namespace Warden.Infrastructure.Monitoring;
+namespace Warden.Infrastructure.Monitoring.Targets;
 
 /// <summary>
 /// Checks that are used for several types of targets.

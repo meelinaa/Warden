@@ -428,6 +428,10 @@ Example response:
 
 ## 📐 Architectural Decisions
 
+**Four layers, checked by tests**
+- `Domain` contains the state machine, and `Application` the monitoring, the alerts and the settings. `Infrastructure` accesses Windows services, Docker, URLs, files and the mail server, and `Api` contains the endpoints. Only `Program.cs` knows all of them.
+- All layers are in the same project, so the compiler does not enforce this. The tests in `tests/Warden.ArchitectureTests` do it with [ArchUnitNET](https://github.com/TNG/ArchUnitNET). For example, the only library that `Domain` may use is `Stateless`, and only `Infrastructure` may access files and the network.
+
 **Stateless over a custom state machine**
 - Invalid transitions (e.g. `HealthCheckOk` in the `Startup` state) throw an exception, so a bug in Warden cannot change the state unnoticed
 - `OnEntryAsync` and `OnEntryFromAsync` are built in. For example, the failover starts exactly when the pair enters `FallbackActive`. A custom implementation would need its own checks for this.
@@ -460,7 +464,7 @@ Example response:
 
 This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability. It runs for every push and pull request to `master`:
 
-- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests. Then it publishes Warden, starts it and checks that it really monitors something (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
+- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests, including the architecture tests. Then it publishes Warden, starts it and checks that it really monitors something (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
 - **Demo**: Builds the [demo](#-demo) and plays it with real containers: outage, failover, alert and the return to the main server (`demo/test.sh`).
 - **Linting**: Checks the formatting and the rules in `.editorconfig` via `dotnet format --verify-no-changes`. In the CI, compiler warnings are errors.
 - **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.

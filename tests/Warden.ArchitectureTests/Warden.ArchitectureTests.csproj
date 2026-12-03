@@ -1,0 +1,18 @@
+<!-- To measure the coverage, coverlet adds its own code to Warden.dll, and these tests would find it. They never run Warden,
+     so the coverage is not needed here. Without TreatAsLocalProperty, the options of "dotnet test" would still apply. -->
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="VSTestCollect;VSTestSetting">
+
+  <PropertyGroup>
+    <VSTestCollect />
+    <VSTestSetting />
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TngTech.ArchUnitNET" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Warden\Warden.csproj" />
+  </ItemGroup>
+
+</Project>

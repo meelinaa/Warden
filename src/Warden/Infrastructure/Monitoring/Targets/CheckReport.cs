@@ -1,6 +1,6 @@
 using Warden.Domain.Monitoring;
 
-namespace Warden.Infrastructure.Monitoring;
+namespace Warden.Infrastructure.Monitoring.Targets;
 
 /// <summary>
 /// The result of a health check.

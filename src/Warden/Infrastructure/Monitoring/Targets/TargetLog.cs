@@ -1,6 +1,6 @@
 using Warden.Domain.Monitoring;
 
-namespace Warden.Infrastructure.Monitoring;
+namespace Warden.Infrastructure.Monitoring.Targets;
 
 /// <summary>
 /// Writes the log of a target. During a long outage, the same problem occurs again and again. To keep the log readable,
