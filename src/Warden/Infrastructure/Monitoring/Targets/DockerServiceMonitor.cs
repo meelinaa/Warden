@@ -8,7 +8,7 @@ namespace Warden.Infrastructure.Monitoring.Targets;
 /// Monitors a Docker container's status and optionally its HTTP health check endpoint.
 /// Allows the state machine to check health, start, and stop Docker containers.
 /// </summary>
-public class DockerServiceMonitor(IDockerClient client, string? containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient,
+public class DockerServiceMonitor(IDockerClient client, string containerName, string? healthCheckUrl, ILogger<DockerServiceMonitor> logger, HttpClient httpClient,
     TimeProvider? timeProvider = null) : IMonitorTarget
 {
     /// <summary>
@@ -28,7 +28,7 @@ public class DockerServiceMonitor(IDockerClient client, string? containerName, s
     /// </summary>
     private static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly string? _containerName = containerName;
+    private readonly string _containerName = containerName;
     private readonly string? _healthCheckUrl = healthCheckUrl;
     private readonly IDockerClient _client = client;
     private readonly ILogger<DockerServiceMonitor> _logger = logger;

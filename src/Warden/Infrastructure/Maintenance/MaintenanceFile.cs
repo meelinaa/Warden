@@ -55,9 +55,11 @@ public sealed class MaintenanceFile(string path, IOptions<MonitorSettings> optio
         }
 
         _content = content;
-        _names = content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Where(line => !line.StartsWith('#'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _names =
+        [
+            with(StringComparer.OrdinalIgnoreCase),
+            .. content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(line => !line.StartsWith('#'))
+        ];
 
         IEnumerable<string> knownNames = options.Value.MonitorPairs.Select(pair => pair.Name).Append("*");
         foreach (string name in _names.Except(knownNames, StringComparer.OrdinalIgnoreCase))

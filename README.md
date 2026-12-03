@@ -61,9 +61,20 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **Polly Resilience Pipeline** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
 - **Crash-safe storage** – history as JSON Lines and an atomically replaced checkpoint. Both are saved in the background, so a slow disk never delays a failover.
-- **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events. They form a closed hierarchy (C# 15), so the compiler reports an event that is not handled.
+- **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
 - **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
 - **Replaceable clock** – all time limits and pauses use `TimeProvider`, so the tests check exact times without waiting
+
+### New in .NET 11 and C# 15
+
+| Feature | Used for |
+|---------|----------|
+| `closed` classes | The events of a pair (`PairEvent`). The compiler reports an event that is not handled. |
+| `union` types | The types of targets (`TargetDefinition`). Each one only has the settings that it needs, so there is no container without a name. The compiler also reports a type that is not handled. |
+| `[with(...)]` in collection expressions | A set that ignores upper and lower case (`MaintenanceFile`) and the size of a list (`HistoryFile`) |
+| Writing JSON Lines with `JsonSerializer` | The history: New entries are added at the end of the file. |
+| Errors of a `BackgroundService` | If Warden cannot monitor any pair, it ends with an error. Before .NET 11, the exit code was 0, as if everything was fine. |
+| OpenAPI 3.2 | The API documentation |
 
 ---
 
@@ -237,6 +248,7 @@ This also works after a crash or a power failure, because Warden saves its state
 - **Break of more than one hour:** Warden does not know what has happened in the meantime. For example, a service may have been repaired and then failed again. It therefore begins with `Startup` and reports every problem again.
 - **Full disk:** Warden still monitors all pairs and keeps trying to save its data. Until this works again, the log contains an error. If Warden is restarted before that, it may repeat some alerts, and unsent emails may be lost.
 - **Damaged files:** If `checkpoint.json` cannot be read, Warden begins from the start. It may repeat some alerts, and the unsent emails are lost. In the history, only the damaged lines are left out.
+- **Update:** Keep the folder `data` when you install a new version of Warden.
 - **Start from the beginning:** Stop Warden and delete `checkpoint.json`.
 - **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to change these files. Otherwise, someone could hide an outage or send emails in Warden's name.
 
@@ -493,6 +505,12 @@ Example response of the history:
 - `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises events such as `MainServiceCrashed`
 - All events belong to a closed hierarchy (`closed`, new in C# 15). Their `switch` expressions need no default case, so the compiler warns if a new event is not handled. In the CI, this is an error.
 - `PairRunner` handles these events. It logs them and passes the alerts on to `PairAlerts`, which sends them → SRP maintained
+
+**A union for the types of targets**
+- `MonitorTargetConfig` is made for `appsettings.json`. It has the settings of all types, so most of them are empty.
+- `ToDefinition()` turns it into a `TargetDefinition` (`union`, new in C# 15). This is a Windows service, a container, a URL or no target, and it only has the settings of this type.
+- These types have nothing in common that would need a base class. A union connects them without one.
+- If a new type is added, the compiler warns that `MonitorTargetFactory` does not handle it yet. In the CI, this is an error.
 
 **One runner for each pair**
 - `PairRunner` checks one pair at regular intervals and brings its services into a safe state when Warden is stopped. `PairRunnerFactory` creates everything that it needs.

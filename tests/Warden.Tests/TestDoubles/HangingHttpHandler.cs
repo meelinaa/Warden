@@ -6,6 +6,12 @@ namespace Warden.Tests.TestDoubles;
 public sealed class HangingHttpHandler : HttpMessageHandler
 {
     private readonly TaskCompletionSource _requestReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CancellationToken _cancellationToken;
+
+    /// <summary>
+    /// True as soon as the request has been cancelled.
+    /// </summary>
+    public bool IsCancelled => _cancellationToken.IsCancellationRequested;
 
     /// <summary>
     /// Waits until the first request has arrived. Without a request, the test fails instead of waiting forever.
@@ -14,6 +20,7 @@ public sealed class HangingHttpHandler : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        _cancellationToken = cancellationToken;
         _requestReceived.TrySetResult();
         await Task.Delay(Timeout.Infinite, cancellationToken);
         throw new InvalidOperationException("Unreachable, the delay only ends by cancellation.");

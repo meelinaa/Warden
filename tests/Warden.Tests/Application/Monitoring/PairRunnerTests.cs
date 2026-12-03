@@ -483,6 +483,27 @@ public class PairRunnerTests : MonitoringTests
                 new HistoryEntry("TestPair", _time.Start, PairState.Startup, PairState.Degraded, "The main service failed 1 check (status: Crashed).")
             ],
             History!.GetNewest("TestPair"));
+        Assert.DoesNotContain(_logger.Entries, e => e.Message.Contains("after the restart")); // It is a new pair.
+    }
+
+    // [E]RROR: Warden can crash at any time, so the state is saved after each check, and not only when Warden is stopped
+    [Fact]
+    public async Task RunAsync_SavesStateAfterEachCheck()
+    {
+        // Arrange
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        UseTargets(main, new FakeMonitorTarget(HealthStatus.Stopped));
+        _pair.AutomaticRecovery = false;
+        var checksAfterFailover = 0;
+        main.OnCheck = () => checksAfterFailover += IsIn(PairState.FallbackActive) ? 1 : 0;
+
+        // Act: When the next check begins, the one with the failover has ended. Warden is still running.
+        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        await CheckUntilAsync(_time, () => checksAfterFailover > 0);
+        await SaveAsync();
+
+        // Assert
+        Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt), _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
     }
 
     // [R]IGHT: An outage goes on after a restart. The admin is only informed at its beginning and its end.

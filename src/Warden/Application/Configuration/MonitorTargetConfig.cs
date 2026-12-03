@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Warden.Application.Configuration;
 
 /// <summary>
@@ -34,4 +36,24 @@ public class MonitorTargetConfig
         => Enum.GetNames<MonitorTargetType>().FirstOrDefault(name => name.Equals(Type, StringComparison.OrdinalIgnoreCase)) is { } name
             ? Enum.Parse<MonitorTargetType>(name)
             : null;
+
+    /// <summary>
+    /// Returns the target with the settings of its type. Normally, this always works, because the settings are checked when Warden starts.
+    /// </summary>
+    /// <exception cref="ArgumentException">A required setting is missing.</exception>
+    /// <exception cref="NotSupportedException">The type is unknown.</exception>
+    public TargetDefinition ToDefinition()
+    {
+        return GetTargetType() switch
+        {
+            MonitorTargetType.WindowsService => new WindowsServiceTarget(Require(ServiceName), HealthCheckUrl),
+            MonitorTargetType.Docker => new DockerTarget(Require(ContainerName), HealthCheckUrl),
+            MonitorTargetType.Ping => new PingTarget(Require(HealthCheckUrl)),
+            MonitorTargetType.None => new NoTarget(),
+            _ => throw new NotSupportedException($"Target type '{Type}' is not supported.")
+        };
+
+        string Require(string? value, [CallerArgumentExpression(nameof(value))] string setting = "")
+            => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException($"{setting} is required for the type {Type}.") : value;
+    }
 }

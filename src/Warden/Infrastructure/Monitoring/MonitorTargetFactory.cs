@@ -22,26 +22,15 @@ public class MonitorTargetFactory(ILoggerFactory loggerFactory, IDockerClient do
     {
         HttpClient httpClient = httpClientFactory.CreateClient();
 
-        switch (config.GetTargetType())
+        return config.ToDefinition() switch
         {
-            case MonitorTargetType.WindowsService:
-                if (!OperatingSystem.IsWindows())
-                    throw new PlatformNotSupportedException("The type WindowsService is only available on Windows.");
-                return new WindowsServiceMonitor(config.ServiceName, config.HealthCheckUrl, loggerFactory.CreateLogger<WindowsServiceMonitor>(), httpClient, controllerFactory, timeProvider);
-
-            case MonitorTargetType.Docker:
-                return new DockerServiceMonitor(dockerClient, config.ContainerName, config.HealthCheckUrl, loggerFactory.CreateLogger<DockerServiceMonitor>(), httpClient, timeProvider);
-
-            case MonitorTargetType.Ping:
-                if (string.IsNullOrWhiteSpace(config.HealthCheckUrl))
-                    throw new ArgumentException("HealthCheckUrl is required for Ping monitor.");
-                return new HttpPingMonitor(config.HealthCheckUrl, loggerFactory.CreateLogger<HttpPingMonitor>(), httpClient, timeProvider);
-
-            case MonitorTargetType.None:
-                return new NoOpMonitor();
-
-            default:
-                throw new NotSupportedException($"Target type '{config.Type}' is not supported.");
-        }
+            WindowsServiceTarget service when OperatingSystem.IsWindows() => new WindowsServiceMonitor(service.ServiceName, service.HealthCheckUrl,
+                loggerFactory.CreateLogger<WindowsServiceMonitor>(), httpClient, controllerFactory, timeProvider),
+            WindowsServiceTarget => throw new PlatformNotSupportedException("The type WindowsService is only available on Windows."),
+            DockerTarget docker => new DockerServiceMonitor(dockerClient, docker.ContainerName, docker.HealthCheckUrl,
+                loggerFactory.CreateLogger<DockerServiceMonitor>(), httpClient, timeProvider),
+            PingTarget ping => new HttpPingMonitor(ping.HealthCheckUrl, loggerFactory.CreateLogger<HttpPingMonitor>(), httpClient, timeProvider),
+            NoTarget => new NoOpMonitor()
+        };
     }
 }

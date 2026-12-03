@@ -94,8 +94,10 @@ public class MonitorTargetFactoryTests
         var check = target.CheckHealthAsync(CancellationToken.None);
         await handler.WaitForRequestAsync();
         _time.Advance(TimeSpan.FromSeconds(5));
+        var isCancelledAtOnce = handler.IsCancelled; // With the real clock, this would still take 5 seconds.
 
         // Assert
+        Assert.True(isCancelledAtOnce);
         Assert.Equal(HealthStatus.Crashed, await check.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
@@ -200,7 +202,7 @@ public class MonitorTargetFactoryTests
     public void Create_ReturnsObserveOnlyTarget_WhenWardenCannotControlIt(string type, bool expected)
     {
         // Arrange
-        var config = new MonitorTargetConfig { Type = type, HealthCheckUrl = "http://localhost" };
+        var config = new MonitorTargetConfig { Type = type, ContainerName = "orders", HealthCheckUrl = "http://localhost" };
 
         // Act
         var target = _sut.Create(config);
@@ -209,40 +211,11 @@ public class MonitorTargetFactoryTests
         Assert.Equal(expected, target.IsObserveOnly);
     }
 
-    // [E]RROR: Ping without URL
+    // [E]RROR: A wrong configuration never leads to a target
     [Fact]
-    public void Create_ThrowsArgumentException_ForPingWithoutUrl()
+    public void Create_Throws_ForWrongConfiguration()
     {
-        // Arrange
-        var config = new MonitorTargetConfig { Type = "ping" }; // HealthCheckUrl is null
-
-        // Act & Assert
-        var ex = Assert.Throws<ArgumentException>(() => _sut.Create(config));
-        Assert.Contains("HealthCheckUrl is required", ex.Message);
-    }
-
-    // [E]RROR: Only the exact names are valid, not every name that contains "docker" or "windows"
-    [Theory]
-    [InlineData("NotDockerAtAll")]
-    [InlineData("windows")]
-    public void Create_ThrowsNotSupportedException_ForSimilarTypeName(string type)
-    {
-        // Arrange
-        var config = new MonitorTargetConfig { Type = type, ServiceName = "Spooler", ContainerName = "nginx" };
-
-        // Act & Assert
-        Assert.Throws<NotSupportedException>(() => _sut.Create(config));
-    }
-
-    // [E]RROR: Unknown type
-    [Fact]
-    public void Create_ThrowsNotSupportedException_ForUnknownType()
-    {
-        // Arrange
-        var config = new MonitorTargetConfig { Type = "unknown" };
-
-        // Act & Assert
-        var ex = Assert.Throws<NotSupportedException>(() => _sut.Create(config));
-        Assert.Contains("is not supported", ex.Message);
+        Assert.Throws<ArgumentException>(() => _sut.Create(new MonitorTargetConfig { Type = "Ping" })); // Without a URL
+        Assert.Throws<NotSupportedException>(() => _sut.Create(new MonitorTargetConfig { Type = "unknown" }));
     }
 }

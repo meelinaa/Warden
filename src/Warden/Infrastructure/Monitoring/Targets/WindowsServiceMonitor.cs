@@ -32,7 +32,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     /// <summary>
     /// Dependent services that were running when this service was stopped. Windows has stopped them as well.
     /// </summary>
-    private readonly HashSet<string> _stoppedDependents = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _stoppedDependents = [];
 
     /// <summary>
     /// Checks the health of the Windows Service and its health check URL if configured.
