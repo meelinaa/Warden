@@ -11,7 +11,9 @@ This file lists the important changes for everyone who uses Warden. The format f
 - **Maintenance mode:** During maintenance, Warden only checks the services. It is controlled with the file `maintenance.txt` and does not need a restart.
 - **Encrypted emails with a login**, for mail servers outside of your own network
 - **Protection against a flood of emails:** If an alert is repeated often, Warden sends the further ones together in one email.
-- **No lost alerts:** If the mail server is down, Warden keeps trying for 24 hours.
+- **No lost alerts:** If the mail server is down, Warden keeps trying for 24 hours, even if it is restarted in the meantime.
+- **History:** Warden saves every change of a pair's state with its time and reason. The API returns it with `/api/v1/pairs/{name}/history`, also after a restart.
+- **Restart during an outage:** Warden continues an outage or a maintenance after a restart and does not repeat its alerts. Before, it began from the start and sent "MAIN SERVICE CRASHED" again. After a break of more than one hour, it still begins from the start.
 - **Check of the mail server:** When Warden starts and then once a day, it connects and logs in without sending an email. `/health` shows why this fails.
 - **Log files**, also if Warden runs as a Windows service. They show every change of a pair's state.
 - **More health checks:** `/health` and `/health/ready` show whether all pairs are monitored, and `/health/live` shows whether Warden answers. The API also shows since when a pair has been in its state and when it was last checked.
@@ -24,6 +26,7 @@ This file lists the important changes for everyone who uses Warden. The format f
 
 - Warden needs the .NET 11 and ASP.NET Core 11 runtimes, version 11.0.0 or later. On x64 servers, the processor must support the x86-64-v2 instructions.
 - If no pair can be monitored, Warden ends with an error code, so systemd or Docker can start it again. Before, the exit code was 0.
+- Warden saves its data in the folder `data` next to `Warden.exe`, so its account needs write access there.
 - The API documentation uses OpenAPI 3.2.
 - The checks begin at regular intervals (`HealthCheckIntervalSeconds`). Before, this time only began after each check. With the defaults, the failover for a service that hangs now takes 15 seconds instead of 25.
 - Warden only switches after several failed checks in a row (`FailureThreshold`, 3 by default). Before, a single one was enough.

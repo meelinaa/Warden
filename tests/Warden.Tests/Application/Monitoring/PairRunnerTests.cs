@@ -2,6 +2,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Warden.Application.Configuration;
+using Warden.Application.Monitoring;
+using Warden.Application.Notifications;
+using Warden.Application.Storage;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
 using Warden.Infrastructure.Monitoring.Targets;
@@ -124,7 +127,8 @@ public class PairRunnerTests : MonitoringTests
         await machine.TickAsync(CancellationToken.None);
 
         // Assert
-        Assert.Contains(_logger.Entries, e => (e.Level, e.Message) == (LogLevel.Information, "Pair 'TestPair': The state has changed from Healthy to Degraded."));
+        Assert.Contains(_logger.Entries, e => (e.Level, e.Message) == (LogLevel.Information,
+            "Pair 'TestPair': The state has changed from Healthy to Degraded. The main service failed 1 check (status: Crashed)."));
         Assert.Empty(_emailNotifierMock.Invocations);
     }
 
@@ -444,5 +448,225 @@ public class PairRunnerTests : MonitoringTests
         Assert.Contains("TestPair", entry.Message);
         Assert.Equal("bug in target", entry.Exception?.Message);
         Assert.False(run.IsCompleted);
+    }
+
+    /// <summary>
+    /// Monitors the pair until the condition is met, and then ends Warden as usual.
+    /// </summary>
+    private async Task RunUntilAsync(PairRunnerFactory factory, Func<bool> condition)
+    {
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        var run = factory.Create(_pair).RunAsync(stopping.Token);
+        await CheckUntilAsync(_time, condition);
+        stopping.Cancel();
+        await CheckUntilAsync(_time, () => run.IsCompleted); // Warden may have to wait for its emails.
+        await run;
+    }
+
+    private bool IsIn(PairState state) => Snapshot?.State == state;
+
+    // [R]IGHT: The history contains every change of the state with its time and reason
+    [Fact]
+    public async Task RunAsync_AddsChangesToHistory()
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.Crashed), new FakeMonitorTarget(HealthStatus.Stopped));
+        (_pair.FailureThreshold, _pair.AutomaticRecovery) = (2, false);
+
+        // Act
+        await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive));
+
+        // Assert
+        Assert.Equal(
+            [
+                new HistoryEntry("TestPair", Snapshot!.StateChangedAt, PairState.Degraded, PairState.FallbackActive, "The main service failed 2 checks in a row (status: Crashed)."),
+                new HistoryEntry("TestPair", _time.Start, PairState.Startup, PairState.Degraded, "The main service failed 1 check (status: Crashed).")
+            ],
+            History!.GetNewest("TestPair"));
+    }
+
+    // [R]IGHT: An outage goes on after a restart. The admin is only informed at its beginning and its end.
+    [Fact]
+    public async Task RunAsync_ContinuesOutage_AfterRestart()
+    {
+        // Arrange
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
+        UseTargets(main, fallback);
+        _pair.AutomaticRecovery = false;
+        await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive) && !_subjects.IsEmpty);
+        var outageBeganAt = Snapshot!.StateChangedAt;
+
+        // Act
+        _time.Advance(TimeSpan.FromMinutes(10));
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        var checks = 0;
+        main.OnCheck = () => checks++;
+        await RunUntilAsync(factory, () => checks >= 10);
+        var afterRestart = (Snapshot!.State, Snapshot.StateChangedAt);
+
+        factory = await CreateFactoryAfterRestartAsync(_time);
+        main.Status = HealthStatus.Running;
+        await RunUntilAsync(factory, () => IsIn(PairState.Healthy));
+
+        // Assert
+        Assert.Equal((PairState.FallbackActive, outageBeganAt), afterRestart);
+        Assert.Equal(["MAIN SERVICE CRASHED", "SERVICE RECOVERED"], _subjects);
+        Assert.Equal((HealthStatus.Running, HealthStatus.Stopped), (main.Status, fallback.Status));
+        Assert.Equal(2, _logger.Entries.Count(e => (e.Level, e.Message)
+            == (LogLevel.Information, $"Pair 'TestPair' is still in the state FallbackActive after the restart (since {outageBeganAt:u}).")));
+    }
+
+    // [B]OUNDARY: After more than an hour, Warden does not know what has happened. It begins from the start and reports the outage again.
+    [Fact]
+    public async Task RunAsync_BeginsFromTheStart_AfterALongBreak()
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.Crashed), new FakeMonitorTarget(HealthStatus.Stopped));
+        _pair.AutomaticRecovery = false;
+        await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive) && !_subjects.IsEmpty);
+        var factory = await CreateFactoryAfterRestartAsync(_time); // Saves the state
+        var countBefore = History!.GetNewest("TestPair").Count;
+
+        // Act
+        _time.Advance(TimeSpan.FromMinutes(61));
+        await RunUntilAsync(factory, () => IsIn(PairState.FallbackActive) && _subjects.Count >= 2);
+
+        // Assert
+        Assert.Equal(["MAIN SERVICE CRASHED", "MAIN SERVICE CRASHED"], _subjects);
+        Assert.Equal(
+            ["FallbackActive -> Startup: Warden has been restarted.", "Startup -> Degraded: The main service failed 1 check (status: Stopped)."],
+            History.GetNewest("TestPair").Reverse().Skip(countBefore).Take(2).Select(entry => $"{entry.From} -> {entry.To}: {entry.Reason}"));
+    }
+
+    // [C]ROSS-CHECK: There is no gap in the history. Every change begins with the state at the end of the one before.
+    [Theory]
+    [InlineData(PairState.Healthy, "Healthy -> Startup")]
+    [InlineData(PairState.Recovering, "Recovering -> FallbackActive")]
+    [InlineData(PairState.FallbackActive, null)]
+    [InlineData(PairState.Startup, null)]
+    public async Task RunAsync_ClosesGapInHistory_AfterRestart(PairState lastState, string? expected)
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.StartPending), new FakeMonitorTarget(HealthStatus.Running));
+        _historyStore.Entries.Add(new HistoryEntry("TestPair", _time.Start - TimeSpan.FromMinutes(9), PairState.Maintenance, lastState, "Before the restart"));
+        _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair>
+        {
+            ["TestPair"] = new(new PairCheckpoint(lastState, _time.Start - TimeSpan.FromMinutes(9)), [])
+        });
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var restartedAt = _time.GetUtcNow();
+
+        // Act
+        await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt is not null);
+
+        // Assert
+        var newEntries = History!.GetNewest("TestPair").SkipLast(1).ToList();
+        if (expected is null)
+        {
+            Assert.Empty(newEntries);
+            return;
+        }
+
+        var entry = Assert.Single(newEntries);
+        Assert.Equal((expected, "Warden has been restarted.", restartedAt), ($"{entry.From} -> {entry.To}", entry.Reason, entry.Time));
+    }
+
+    // [E]RROR: If Warden crashes during a failover, the alert has not been created yet. The saved state must not hide this outage.
+    [Fact]
+    public async Task RunAsync_ReportsOutage_AfterACrashDuringTheFailover()
+    {
+        // Arrange: Everything is saved while the fallback is being started. Then, Warden crashes.
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var failover = new TaskCompletionSource();
+        var fallbackMock = new Mock<IMonitorTarget>();
+        fallbackMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Stopped);
+        fallbackMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).Returns(failover.Task);
+        UseTargets(main, fallbackMock.Object);
+        _pair.AutomaticRecovery = false;
+        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        await CheckUntilAsync(_time, () => IsIn(PairState.FallbackActive));
+        var subjectsBefore = _subjects.Count;
+
+        // Act
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        UseTargets(main, new FakeMonitorTarget(HealthStatus.Stopped));
+        _ = factory.Create(_pair).RunAsync(_stopping.Token);
+        await CheckUntilAsync(_time, () => !_subjects.IsEmpty);
+
+        // Assert
+        Assert.Equal(0, subjectsBefore);
+        Assert.Equal(["MAIN SERVICE CRASHED"], _subjects);
+    }
+
+    // [E]RROR: Warden can crash again right after its restart, before the first check has ended. Nothing must be lost then.
+    [Fact]
+    public async Task RunAsync_KeepsStateAndEmails_AfterASecondCrash()
+    {
+        // Arrange: The first check never ends, and the mail server does not answer
+        var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.Start - TimeSpan.FromHours(3)) { IsRecoveryFailureReported = true };
+        var email = new UnsentEmail("RECOVERY FAILED", "text", _time.Start - TimeSpan.FromMinutes(9));
+        _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["TestPair"] = new(checkpoint, [email]) });
+        _emailNotifierMock.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).Returns(new TaskCompletionSource().Task);
+        var mainMock = new Mock<IMonitorTarget>();
+        mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).Returns(new TaskCompletionSource<HealthStatus>().Task);
+        UseTargets(mainMock.Object, new FakeMonitorTarget(HealthStatus.Running));
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+
+        // Act
+        _ = factory.Create(_pair).RunAsync(_stopping.Token);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await SaveAsync();
+
+        // Assert
+        Assert.Equal(_time.GetUtcNow(), _checkpointStore.State.SavedAt);
+        Assert.Equal((checkpoint, email), (_checkpointStore.State.Pairs["TestPair"].Checkpoint, Assert.Single(_checkpointStore.State.Pairs["TestPair"].UnsentEmails)));
+    }
+
+    // [R]IGHT: When Warden is stopped, the recovery is cancelled. The saved state shows this as well.
+    [Fact]
+    public async Task RunAsync_SavesStateAfterTheRecoveryWasCancelled()
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.Crashed), new FakeMonitorTarget(HealthStatus.Stopped));
+        (_pair.FailureThreshold, _pair.RecoveryThreshold) = (1, 1000); // The recovery takes long enough
+
+        // Act
+        await RunUntilAsync(CreateFactory(_time), () => Snapshot is { State: PairState.Recovering, FallbackHealth: HealthStatus.Running });
+        await SaveAsync();
+
+        // Assert
+        Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt), _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
+        Assert.Equal("Warden is being stopped, so it ends the recovery.", _historyStore.Entries.Last().Reason);
+    }
+
+    // [E]RROR: If the mail server is down when Warden is stopped, the alert is sent after the restart, even after a long break.
+    // Once it has been sent, another restart does not repeat it.
+    [Theory]
+    [InlineData(5)]
+    [InlineData(5 * 60)]
+    public async Task RunAsync_SendsUnsentEmails_AfterRestart(int breakMinutes)
+    {
+        // Arrange: Before the restart, the mail server is down. Both services are running, so Warden stops the fallback.
+        var unavailableServer = new Mock<IEmailNotifier>();
+        unavailableServer.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ThrowsAsync(new IOException("SMTP down"));
+        UseTargets(new FakeMonitorTarget(HealthStatus.Running), new FakeMonitorTarget(HealthStatus.Running));
+        await RunUntilAsync(CreateFactory(_time, unavailableServer.Object), () => _logger.Entries.Any(e => e.Message.Contains("FALLBACK STOPPED")));
+
+        // Act
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        _time.Advance(TimeSpan.FromMinutes(breakMinutes));
+        await RunUntilAsync(factory, () => !_subjects.IsEmpty);
+
+        factory = await CreateFactoryAfterRestartAsync(_time);
+        var savedEmails = _checkpointStore.State?.Pairs["TestPair"].UnsentEmails;
+        var lastCheck = Snapshot?.LastCheckedAt;
+        await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt > lastCheck);
+
+        // Assert
+        Assert.Equal(["FALLBACK STOPPED"], _subjects);
+        Assert.Empty(savedEmails!);
+        Assert.Contains(_logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("It tries again after its next start."));
     }
 }

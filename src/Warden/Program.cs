@@ -6,10 +6,12 @@ using Warden.Api.HealthChecks;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
+using Warden.Application.Storage;
 using Warden.Infrastructure.Logging;
 using Warden.Infrastructure.Maintenance;
 using Warden.Infrastructure.Monitoring;
 using Warden.Infrastructure.Notifications;
+using Warden.Infrastructure.Storage;
 
 // The settings are next to the app, unless another folder is set. By default, .NET would use the current folder.
 WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -39,6 +41,14 @@ builder.Services.AddSingleton<IEmailNotifier>(services => services.GetRequiredSe
 builder.Services.AddSingleton<IMaintenanceMode>(services =>
     ActivatorUtilities.CreateInstance<MaintenanceFile>(services, Path.Combine(AppContext.BaseDirectory, "maintenance.txt")));
 
+// The history and the state for a restart are saved next to the app.
+string dataFolder = Path.Combine(AppContext.BaseDirectory, "data");
+builder.Services.AddSingleton<IHistoryStore>(services =>
+    ActivatorUtilities.CreateInstance<HistoryFile>(services, Path.Combine(dataFolder, "history.jsonl")));
+builder.Services.AddSingleton<ICheckpointStore>(new CheckpointFile(Path.Combine(dataFolder, "checkpoint.json")));
+builder.Services.AddSingleton<PairHistory>();
+builder.Services.AddSingleton<Checkpoints>();
+
 // For health checks. They have their own time limit.
 builder.Services.AddHttpClient();
 
@@ -53,6 +63,9 @@ builder.Services.AddWindowsService(options =>
 // stops an unhealthy fallback and starts it again. A recovery stops the main service, starts it and then has to stop it again. After that, Warden needs up to 30 seconds to send its emails. Normally, it stops at once.
 builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromMinutes(4));
 
+// The host starts these services in this order and stops them in the reverse order. The worker therefore finds everything
+// that was saved before the restart, and its last changes are still saved when Warden is stopped.
+builder.Services.AddHostedService<StorageWriter>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<EmailCheck>();
 builder.Services.AddControllers();

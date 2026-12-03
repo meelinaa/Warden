@@ -14,14 +14,22 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private readonly CheckStreak _checks = new(policy.PendingTimeout, timeProvider);
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private readonly RetryBackoff _stops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
-    private bool _failureReported;
     private bool _hasBeenStable; // Since the failover or the last restart
-    private bool _stopFailed;
+
+    /// <summary>
+    /// True if a failure has been reported, until the fallback is stable again or the next failover begins.
+    /// </summary>
+    public bool IsFailureReported { get; set; }
+
+    /// <summary>
+    /// True if it has been reported that the fallback cannot be stopped, until it is stopped or the next failover begins.
+    /// </summary>
+    public bool IsStopFailureReported { get; set; }
 
     /// <summary>
     /// False if the fallback has failed, or if Warden cannot start it at all.
     /// </summary>
-    public bool IsAvailable => !_failureReported && !target.IsObserveOnly;
+    public bool IsAvailable => !IsFailureReported && !target.IsObserveOnly;
 
     /// <summary>
     /// Starts the fallback for a failover. Problems from earlier outages no longer count.
@@ -37,9 +45,9 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         _checks.Reset();
         _starts.Reset();
         _stops.Reset();
-        _failureReported = false;
+        IsFailureReported = false;
         _hasBeenStable = false;
-        _stopFailed = false;
+        IsStopFailureReported = false;
 
         return await TryStartAsync();
     }
@@ -51,7 +59,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     /// <returns>An error for <see cref="ReportStartFailureAsync"/>, or null if there was none.</returns>
     public async Task<Exception?> EnsureStartedAsync()
     {
-        if (_failureReported)
+        if (IsFailureReported)
             return null;
 
         _checks.Reset();
@@ -76,7 +84,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
 
             case CheckResult.Failure:
                 // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
-                if (_failureReported || _checks.Failures >= policy.FailureThreshold)
+                if (IsFailureReported || _checks.Failures >= policy.FailureThreshold)
                     await HandleFailureAsync(status);
                 break;
         }
@@ -97,10 +105,10 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     /// </summary>
     public async Task ReportStopFailureAsync(Exception error)
     {
-        if (_stopFailed)
+        if (IsStopFailureReported)
             return;
 
-        _stopFailed = true;
+        IsStopFailureReported = true;
         await notifyAsync(new FallbackNotStopped($"The fallback for {pairName} could not be stopped ({error.Message}). "
             + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it."));
     }
@@ -111,9 +119,9 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     /// </summary>
     public async Task StopIfRunningAsync(HealthStatus status)
     {
-        if (_stopFailed && status == HealthStatus.Stopped)
+        if (IsStopFailureReported && status == HealthStatus.Stopped)
         {
-            _stopFailed = false;
+            IsStopFailureReported = false;
             await notifyAsync(new FallbackStopped($"The fallback for {pairName} is no longer running."));
         }
 
@@ -133,7 +141,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             return;
         }
 
-        _stopFailed = false;
+        IsStopFailureReported = false;
         await notifyAsync(new FallbackStopped($"The fallback for {pairName} was running although the main service is healthy. Warden has stopped it."));
     }
 
@@ -147,10 +155,10 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             await tryAsync("start dependents of fallback target", () => target.StartDependentsAsync());
         }
 
-        if (!_failureReported)
+        if (!IsFailureReported)
             return;
 
-        _failureReported = false;
+        IsFailureReported = false;
         await notifyAsync(new FallbackRecovered($"The fallback for {pairName} is running again."));
     }
 
@@ -178,10 +186,10 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     /// </summary>
     private async Task ReportFailureAsync(string reason)
     {
-        if (_failureReported)
+        if (IsFailureReported)
             return;
 
-        _failureReported = true;
+        IsFailureReported = true;
         string nextStep = target.IsObserveOnly
             ? "Warden can only check the fallback, not start it."
             : "Warden keeps trying to start the fallback.";

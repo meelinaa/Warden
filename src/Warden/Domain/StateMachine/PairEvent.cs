@@ -10,7 +10,8 @@ public closed record PairEvent(string Message);
 /// <summary>
 /// The pair is in another state now.
 /// </summary>
-public sealed record StateChanged(PairState From, PairState To) : PairEvent($"The state has changed from {From} to {To}.");
+public sealed record StateChanged(PairState From, PairState To, DateTimeOffset Time, string Reason)
+    : PairEvent($"The state has changed from {From} to {To}. {Reason}");
 
 /// <summary>
 /// Something has not worked. Warden deals with it itself, so the admin does not have to know it at once.

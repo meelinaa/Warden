@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Publishes Warden like in production, starts it and checks that it really monitors something.
 # The only pair checks Warden itself, so this test neither starts nor stops anything else.
-# There is no mail server, so Warden also has to report this.
+# There is no mail server, so Warden also has to report this. Finally, Warden is restarted and must still know its history.
 # It works on Windows (Git Bash) and Linux.
 #
 # Usage: bash tests/smoke-test.sh [port]
@@ -13,11 +13,16 @@ repository=$(cd "$(dirname "$0")/.." && pwd)
 folder=$(mktemp -d)
 process=""
 
-cleanup() {
+stop_warden() {
     if [ -n "$process" ]; then
         kill "$process" 2> /dev/null || true # Only the process that was started below
         wait "$process" 2> /dev/null || true
+        process=""
     fi
+}
+
+cleanup() {
+    stop_warden
     rm -rf "$folder"
 }
 trap cleanup EXIT
@@ -49,8 +54,11 @@ cat > "$folder/app/appsettings.json" << EOF
 EOF
 
 # Like a Windows service, Warden does not start in its own folder.
-ASPNETCORE_URLS="$url" "$folder/app/Warden" > "$folder/output.log" 2>&1 &
-process=$!
+start_warden() {
+    ASPNETCORE_URLS="$url" "$folder/app/Warden" >> "$folder/output.log" 2>&1 &
+    process=$!
+}
+start_warden
 
 # Waits until an answer of Warden contains the expected text. Usage: wait_for <path> <text>
 wait_for() {
@@ -70,3 +78,14 @@ wait_for() {
 wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'
 wait_for /health/ready '{"status":"Healthy","problem":null} 200'
 wait_for /health '{"status":"Degraded","problem":"No emails can be sent: '
+wait_for /api/v1/pairs/Warden/history '"from":"Startup","to":"Healthy","reason":"The main service is running."'
+
+# The history is saved after a second. On Windows, "kill" then ends Warden at once, like a crash. On Linux, Warden ends normally.
+for _ in $(seq 10); do
+    grep -q '"to":"Healthy"' "$folder/app/data/history.jsonl" 2> /dev/null && break
+    sleep 1
+done
+stop_warden
+start_warden
+wait_for /api/v1/pairs/Warden/history '"from":"Healthy","to":"Startup","reason":"Warden has been restarted."'
+wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'

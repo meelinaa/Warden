@@ -24,10 +24,15 @@ public abstract class PairSimulation
     protected readonly List<string> _fallbackStops = [];
     protected readonly List<string> _failedFallbackStops = [];
     protected readonly List<string> _failedOperations = [];
-    protected readonly List<string> _stateChanges = [];
+    protected readonly List<StateChanged> _stateChanges = [];
     protected readonly List<string> _maintenanceChanges = [];
 
     protected TimeSpan Elapsed => _time.GetUtcNow() - _time.Start;
+
+    /// <summary>
+    /// All changes of the state, for example "Healthy -> Degraded".
+    /// </summary>
+    protected IEnumerable<string> Transitions => _stateChanges.Select(change => $"{change.From} -> {change.To}");
 
     protected async Task<PairStateMachine> CreateHealthyPairAsync(PairPolicy policy)
     {
@@ -39,9 +44,9 @@ public abstract class PairSimulation
     /// <summary>
     /// Creates a pair that has not been checked yet.
     /// </summary>
-    protected PairStateMachine CreateNewPair(PairPolicy policy)
+    protected PairStateMachine CreateNewPair(PairPolicy policy, PairCheckpoint? checkpoint = null)
     {
-        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
+        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time, checkpoint);
         machine.On<PairEvent>(Record);
         return machine;
     }
@@ -101,6 +106,12 @@ public abstract class PairSimulation
 
     private void Record(PairEvent pairEvent)
     {
+        if (pairEvent is StateChanged change)
+        {
+            _stateChanges.Add(change);
+            return;
+        }
+
         var messages = pairEvent switch
         {
             MainServiceCrashed => _crashes,
@@ -111,8 +122,8 @@ public abstract class PairSimulation
             FallbackStopped => _fallbackStops,
             FallbackNotStopped => _failedFallbackStops,
             OperationFailed => _failedOperations,
-            StateChanged => _stateChanges,
-            MaintenanceChanged => _maintenanceChanges
+            MaintenanceChanged => _maintenanceChanges,
+            StateChanged => throw new InvalidOperationException("This event has already been handled.")
         };
         messages.Add(pairEvent.Message);
     }

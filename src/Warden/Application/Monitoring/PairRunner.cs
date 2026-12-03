@@ -1,10 +1,12 @@
 using Warden.Application.Notifications;
+using Warden.Application.Storage;
 using Warden.Domain.StateMachine;
 
 namespace Warden.Application.Monitoring;
 
 /// <summary>
-/// Monitors a single pair until Warden is stopped. The events of the pair are logged, and the admin is informed about its alerts.
+/// Monitors a single pair until Warden is stopped. The events of the pair are logged, changes of its state are added to the history,
+/// and the admin is informed about its alerts. After a restart, it continues where it was before.
 /// </summary>
 public class PairRunner
 {
@@ -17,12 +19,14 @@ public class PairRunner
     private readonly PairAlerts _alerts;
     private readonly TimeSpan _interval;
     private readonly IMaintenanceMode _maintenanceMode;
+    private readonly PairHistory _history;
+    private readonly Checkpoints _checkpoints;
     private readonly ILogger<PairRunner> _logger;
     private readonly TimeProvider _timeProvider;
 
     /// <param name="interval">How often the pair is checked.</param>
     public PairRunner(PairStateMachine stateMachine, PairAlerts alerts, TimeSpan interval, IMaintenanceMode maintenanceMode,
-        ILogger<PairRunner> logger, TimeProvider timeProvider)
+        PairHistory history, Checkpoints checkpoints, ILogger<PairRunner> logger, TimeProvider timeProvider)
     {
         // Zero would check without any pause, a negative value would end the loop after the first check.
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
@@ -31,9 +35,12 @@ public class PairRunner
         _alerts = alerts;
         _interval = interval;
         _maintenanceMode = maintenanceMode;
+        _history = history;
+        _checkpoints = checkpoints;
         _logger = logger;
         _timeProvider = timeProvider;
         _stateMachine.OnEventAsync += HandleEventAsync;
+        _alerts.UnsentEmailsChanged += emails => _checkpoints.Update(_stateMachine.Name, emails);
     }
 
     /// <summary>
@@ -44,6 +51,8 @@ public class PairRunner
     public async Task RunAsync(CancellationToken ct)
     {
         _logger.LogInformation("Starting monitoring loop for pair: {PairName}", _stateMachine.Name);
+        ContinueAfterRestart();
+
         PeriodicTimer timer = new(_interval, _timeProvider);
         try
         {
@@ -52,6 +61,7 @@ public class PairRunner
                 int operations = _stateMachine.OperationCount;
                 await CheckAsync(ct);
                 _alerts.SendDueSummary();
+                UpdateCheckpoint();
 
                 // If Warden has just started or stopped a service, it gets the whole interval to get ready. The old timer
                 // could end earlier, or even at once after a long failover.
@@ -73,8 +83,33 @@ public class PairRunner
         }
 
         await _stateMachine.ShutDownAsync();
+        UpdateCheckpoint();
         await _alerts.FlushAsync(EmailTimeout);
     }
+
+    /// <summary>
+    /// Sends the emails that could not be sent before the restart, and closes the gap in the history.
+    /// </summary>
+    private void ContinueAfterRestart()
+    {
+        string name = _stateMachine.Name;
+        PairSnapshot current = _stateMachine.Snapshot;
+        _alerts.Resend(_checkpoints.GetLastUnsentEmails(name));
+
+        if (_history.GetNewest(name, 1) is [HistoryEntry last] && last.To != current.State)
+            _history.Add(new HistoryEntry(name, _timeProvider.GetUtcNow(), last.To, current.State, "Warden has been restarted."));
+
+        if (current.State != PairState.Startup)
+            _logger.LogInformation("Pair '{PairName}' is still in the state {State} after the restart (since {Since:u}).", name, current.State.ToString(), current.StateChangedAt);
+
+        UpdateCheckpoint();
+    }
+
+    /// <summary>
+    /// Must not be called during a check. The state changes at the beginning of a failover, but its alert only follows at the end.
+    /// If Warden crashed in between, the new state would hide that the admin does not know about the outage yet.
+    /// </summary>
+    private void UpdateCheckpoint() => _checkpoints.Update(_stateMachine.Name, _stateMachine.Checkpoint);
 
     /// <summary>
     /// Checks the pair once. An unexpected error is logged, so it does not end the monitoring.
@@ -97,14 +132,18 @@ public class PairRunner
     }
 
     /// <summary>
-    /// Writes the event to the log or informs the admin. This switch and the next one need no default,
+    /// Writes the event to the log and the history, or informs the admin. This switch and the next one need no default,
     /// so the compiler warns if a new kind of event is missing.
     /// </summary>
     private Task HandleEventAsync(PairEvent pairEvent)
     {
         return pairEvent switch
         {
-            StateChanged => Run(() => _logger.LogInformation("Pair '{PairName}': {Message}", _stateMachine.Name, pairEvent.Message)),
+            StateChanged change => Run(() =>
+            {
+                _logger.LogInformation("Pair '{PairName}': {Message}", _stateMachine.Name, change.Message);
+                _history.Add(new HistoryEntry(_stateMachine.Name, change.Time, change.From, change.To, change.Reason));
+            }),
             OperationFailed => Run(() => _logger.LogWarning("Operation failed in pair '{PairName}': {Message}", _stateMachine.Name, pairEvent.Message)),
             PairAlert alert => _alerts.SendAsync(GetSubject(alert), alert.Message)
         };

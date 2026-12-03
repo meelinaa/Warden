@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Warden.Application.Configuration;
 using Warden.Application.Notifications;
+using Warden.Application.Storage;
+using Warden.Infrastructure.Storage;
 using Xunit.Sdk;
 using Xunit.v3;
 
@@ -16,18 +18,36 @@ namespace Warden.IntegrationTests;
 /// <summary>
 /// Starts the real application (Program.cs) in memory, including dependency injection, the worker and all endpoints.
 /// All monitor pairs are removed, so a test run never starts, stops or pings anything on the machine it runs on.
-/// It does not contact a mail server either.
+/// It does not contact a mail server either, and it uses its own files for the history and the state.
 /// </summary>
 public class WardenApplicationFactory : WebApplicationFactory<Program>
 {
+    private readonly string _temporaryFolder = Path.Combine(Path.GetTempPath(), $"warden-test-{Guid.NewGuid():N}");
+
+    /// <summary>
+    /// The folder for the history and the state. By default, every factory has its own one, which is deleted at the end.
+    /// </summary>
+    public string? DataFolder { get; init; }
+
     /// <inheritdoc/>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseContentRoot(AppContext.BaseDirectory); // Like in production. By default, it would depend on the current folder.
+        var folder = DataFolder ?? _temporaryFolder;
         builder.ConfigureTestServices(services =>
         {
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Clear());
             services.AddSingleton(new EmailStatus(new FakeEmailNotifier()));
+            services.AddSingleton<IHistoryStore>(provider => ActivatorUtilities.CreateInstance<HistoryFile>(provider, Path.Combine(folder, "history.jsonl")));
+            services.AddSingleton<ICheckpointStore>(new CheckpointFile(Path.Combine(folder, "checkpoint.json")));
         });
+    }
+
+    /// <inheritdoc/>
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing && Directory.Exists(_temporaryFolder))
+            Directory.Delete(_temporaryFolder, recursive: true);
     }
 }

@@ -320,7 +320,7 @@ public class PairAlertsTests
         // Assert
         Assert.False(completedBeforeLimit);
         var error = Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.Equal("Warden has been stopped before all emails for pair 'TestPair' were sent. The log contains all alerts.", error.Message);
+        Assert.Equal("Warden has been stopped before all emails for pair 'TestPair' were sent. It tries again after its next start. The log contains all alerts.", error.Message);
     }
 
     // [I]NVERSE: Without emails, Warden does not wait, and nothing is sent or logged
@@ -526,5 +526,172 @@ public class PairAlertsTests
             ],
             errors.Select(e => e.Message));
         Assert.Equal([true, false], errors.Select(e => e.Exception is IOException));
+    }
+
+    /// <summary>
+    /// Returns a function for all unsent emails that were reported last.
+    /// </summary>
+    private static Func<IReadOnlyList<UnsentEmail>> ObserveUnsentEmails(PairAlerts alerts)
+    {
+        IReadOnlyList<UnsentEmail> unsentEmails = [];
+        alerts.UnsentEmailsChanged += emails => Volatile.Write(ref unsentEmails, emails);
+        return () => Volatile.Read(ref unsentEmails);
+    }
+
+    // [R]IGHT: Unsent emails are reported until they have been sent, so they can be saved for a restart
+    [Fact]
+    public async Task UnsentEmailsChanged_ReportsEmails_UntilTheyHaveBeenSent()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+
+        // Act
+        await sut.SendAsync(Crashed, "first");
+        await sut.SendAsync(Recovered, "second");
+        var whileServerWasDown = getUnsentEmails();
+        _isMailServerDown = false;
+        await sut.FlushAsync(TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert: They are saved exactly as they are sent later
+        Assert.Equal([(Crashed, _time.Start), (Recovered, _time.Start)], whileServerWasDown.Select(email => (email.Subject, email.CreatedAt)));
+        Assert.Equal(_emails, whileServerWasDown.Select(email => (email.Subject, email.Text)));
+        Assert.StartsWith("first", _emails[0].Message);
+        Assert.Empty(getUnsentEmails());
+    }
+
+    // [I]NVERSE: Emails that Warden gives up are no longer reported. Otherwise, they would be sent after every restart.
+    [Fact]
+    public async Task UnsentEmailsChanged_RemovesRejectedEmails()
+    {
+        // Arrange
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .ThrowsAsync(new EmailRejectedException("spam", new Exception()));
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Empty(getUnsentEmails());
+    }
+
+    // [C]ROSS-CHECK: Collected alerts must not get lost either, for example if Warden crashes. Their summary always names
+    // the latest alert. Otherwise, it could report an outage after the restart that is already over.
+    [Fact]
+    public async Task UnsentEmailsChanged_ContainsCurrentSummary_UntilItHasBeenSent()
+    {
+        // Arrange: The summary only arrives when the test allows it
+        var summarySent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _emailNotifierMock.Setup(e => e.SendAlertAsync("TestPair", Summary, It.IsAny<string>())).Returns(summarySent.Task);
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+        await SendAsync(sut, Crashed, times: 5);
+        await sut.SendAsync(Recovered, "");
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act & Assert: Only the summary has not been sent yet
+        var summary = Assert.Single(getUnsentEmails());
+        Assert.Equal(Summary, summary.Subject);
+        Assert.Contains("- 2 x MAIN SERVICE CRASHED", summary.Text);
+        Assert.Contains("The latest alert was SERVICE RECOVERED", summary.Text);
+
+        _time.Advance(Cooldown);
+        sut.SendDueSummary();
+        Assert.Equal(Summary, Assert.Single(getUnsentEmails()).Subject);
+
+        summarySent.SetResult();
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(getUnsentEmails());
+    }
+
+    // [E]RROR: An unexpected error after an email has been sent must not stop all further emails
+    [Fact]
+    public async Task SendAsync_SendsNextEmail_AfterAnUnexpectedError()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        sut.UnsentEmailsChanged += emails =>
+        {
+            if (emails.Count == 0)
+                throw new InvalidOperationException("handler bug"); // Only in the background
+        };
+
+        // Act
+        await sut.SendAsync(Crashed, "");
+        await Wait.UntilAsync(() => sut.PendingEmails.IsFaulted);
+        await sut.SendAsync(Recovered, "");
+        await Wait.UntilAsync(() => sut.PendingEmails.IsFaulted);
+
+        // Assert
+        Assert.Equal([Crashed, Recovered], _emails.Select(email => email.Subject));
+    }
+
+    // [R]IGHT: After a restart, the old emails arrive first, exactly as they were written.
+    // Until then, they still count as unsent, because Warden may be restarted again.
+    [Fact]
+    public async Task Resend_SendsOldEmails_BeforeNewOnes()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+        UnsentEmail[] oldEmails = [new(Crashed, "old text", _time.Start - TimeSpan.FromHours(2)), new(Summary, "old summary", _time.Start - TimeSpan.FromHours(1))];
+
+        // Act
+        sut.Resend(oldEmails);
+        var afterRestart = getUnsentEmails();
+        await sut.SendAsync(Recovered, "new");
+        _isMailServerDown = false;
+        await sut.FlushAsync(TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(oldEmails, afterRestart);
+        Assert.Equal([(Crashed, "old text"), (Summary, "old summary")], _emails.Take(2));
+        Assert.Equal(Recovered, Assert.Single(_emails.Skip(2)).Subject);
+        Assert.Empty(getUnsentEmails());
+    }
+
+    // [B]OUNDARY: The 24 hours also include the time before the restart. After that, the email would be out of date.
+    [Fact]
+    public async Task Resend_OnlySendsEmails_WithinTheirFirst24Hours()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+
+        // Act
+        sut.Resend([new("too old", "", _time.Start - TimeSpan.FromHours(24)), new("still relevant", "", _time.Start - TimeSpan.FromHours(24) + Tick)]);
+
+        // Assert
+        Assert.Equal(["still relevant"], await GetSubjectsAsync(sut));
+        Assert.Empty(getUnsentEmails());
+    }
+
+    // [B]OUNDARY: If an old email still cannot be sent, Warden gives up after 24 hours in total
+    [Fact]
+    public async Task Resend_GivesUp_After24HoursInTotal()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var sut = CreateAlerts();
+        var getUnsentEmails = ObserveUnsentEmails(sut);
+
+        // Act
+        sut.Resend([new UnsentEmail(Crashed, "", _time.Start - TimeSpan.FromHours(23))]);
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return sut.PendingEmails.IsCompleted;
+        });
+
+        // Assert
+        Assert.InRange(_time.GetUtcNow() - _time.Start, TimeSpan.FromHours(1), TimeSpan.FromHours(1.5));
+        Assert.Contains("It will not be sent again.", _logger.Entries.Last().Message);
+        Assert.Empty(getUnsentEmails());
     }
 }

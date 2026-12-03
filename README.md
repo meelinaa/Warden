@@ -47,7 +47,8 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
 - **Maintenance Mode:** Pauses all switching for single pairs or for all of them, without a restart
 - **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP)
-- **REST API:** Real-time pair status via `GET /api/v1/pairs` and `GET /api/v1/pairs/{name}`
+- **History and Restart:** Warden saves every state change with its reason. After a restart, it continues an outage or a maintenance without repeating its alerts.
+- **REST API:** Real-time status and history of all pairs
 - **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1` (only in development)
 
 ---
@@ -59,6 +60,7 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **MailKit for SMTP** – recommended by Microsoft instead of `System.Net.Mail.SmtpClient`
 - **Polly Resilience Pipeline** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
+- **Crash-safe storage** – history as JSON Lines and an atomically replaced checkpoint. Both are saved in the background, so a slow disk never delays a failover.
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events. They form a closed hierarchy (C# 15), so the compiler reports an event that is not handled.
 - **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
 - **Replaceable clock** – all time limits and pauses use `TimeProvider`, so the tests check exact times without waiting
@@ -167,6 +169,8 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 | `Recovering` | The main service has been started again, but has to prove that it is stable. Until then, the fallback keeps running. |
 | `Maintenance` | Warden only checks both services, but neither starts nor stops them (see [Maintenance](#-maintenance)). |
 
+After a restart of Warden, an outage or a maintenance goes on (see [History and Restart](#-history-and-restart)).
+
 **How Warden returns to the main service:**
 
 1. After the failover, Warden waits for `RecoveryDelaySeconds` and then starts the main service. If it is still running but hangs, Warden stops it first.
@@ -203,11 +207,38 @@ Use the maintenance mode when you work on a service, for example for an update. 
 
 - **During a recovery:** If Warden has just started the main service again (`Recovering`), it first stops it again, so only the fallback keeps running.
 - **Reminder:** Warden sends "MAINTENANCE" again every 24 hours, so nobody forgets to end the maintenance.
-- **Restart:** Warden also reads the file after a restart of the server or of Warden.
+- **Restart:** Warden also reads the file after a restart of the server or of Warden. If the maintenance is still active, there is only a second email after a break of more than one hour.
 - **Saving the file:** A change only counts if it lasts for 2 seconds. While a file is being saved, it can be empty or missing for a moment.
 - **Typing mistakes:** If there is no email, check the name. The log contains a warning for every unknown name.
-- **Unreadable file:** If Warden cannot read the file, nothing changes, and the log contains an error. After a restart, all pairs are then in maintenance mode, because someone is probably working on a service.
+- **Unreadable file:** If Warden cannot read `maintenance.txt`, nothing changes, and the log contains an error. After a restart, all pairs are then in maintenance mode, because someone is probably working on a service.
 - **Permissions:** Whoever can change files in the folder of `Warden.exe` can also turn off the failover. Only administrators should be able to do this.
+
+---
+
+## 🕘 History and Restart
+
+Warden saves its data in the folder `data` next to `Warden.exe`:
+
+| File | Content |
+|------|---------|
+| `history.jsonl` | Every change of a pair's state with its time and reason, one per line. Warden needs the last 1000 changes of each pair. The [API](#-rest-api) returns them. Older ones are removed from time to time. |
+| `checkpoint.json` | The current state of all pairs and all emails that have not been sent yet |
+
+**After a restart, Warden continues where it was before:**
+
+- **Outage:** The pair stays in `FallbackActive` or `MainDown`, and the API still shows since when. There is no second "MAIN SERVICE CRASHED", but "SERVICE RECOVERED" follows as usual. Like after a failover, Warden waits for `RecoveryDelaySeconds` before it starts the main service. A recovery that was not completed is repeated.
+- **Fallback:** If it is not running any more, for example after a restart of the server, this is a new problem. Warden starts it after the usual number of failed checks (`FailureThreshold`) and sends "FALLBACK FAILED".
+- **Maintenance:** It goes on without a second email. The reminder still comes every 24 hours.
+- **No outage and no maintenance:** The pair begins with `Startup`, and the first checks decide.
+- **Unsent emails:** Warden sends them after the restart, unless they are older than 24 hours.
+
+This also works after a crash or a power failure, because Warden saves its state within a second after each check. If it crashes before that, it may repeat an alert. It still reports every problem that has not been solved yet.
+
+- **Break of more than one hour:** Warden does not know what has happened in the meantime. For example, a service may have been repaired and then failed again. It therefore begins with `Startup` and reports every problem again.
+- **Full disk:** Warden still monitors all pairs and keeps trying to save its data. Until this works again, the log contains an error. If Warden is restarted before that, it may repeat some alerts, and unsent emails may be lost.
+- **Damaged files:** If `checkpoint.json` cannot be read, Warden begins from the start. It may repeat some alerts, and the unsent emails are lost. In the history, only the damaged lines are left out.
+- **Start from the beginning:** Stop Warden and delete `checkpoint.json`.
+- **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to change these files. Otherwise, someone could hide an outage or send emails in Warden's name.
 
 ---
 
@@ -219,7 +250,7 @@ The default settings are made for a local test server. For a real mail server, u
 - **Certificate:** The computer must trust the certificate of the mail server. Otherwise, Warden sends nothing, and the log names the reason. If your company has its own certificate authority, install its root certificate. If this authority has no revocation list, also set `CheckCertificateRevocation` to `false`. Without this, the connection fails, because Warden cannot check whether the certificate has been revoked.
 - **Password:** Warden never sends it without encryption, not even with `Auto`. Servers that only accept OAuth are not supported.
 - **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
-- **Mail server is down:** Warden keeps the alerts and tries to send them again for 24 hours, with pauses that grow from 1 to 15 minutes. A new alert causes an attempt at once. The emails arrive in the right order, and each one contains the time of its alert. Only if Warden itself is stopped during this time, the waiting emails are lost. The log always contains all alerts.
+- **Mail server is down:** Warden keeps the alerts and tries to send them again for 24 hours, with pauses that grow from 1 to 15 minutes. A new alert causes an attempt at once. The emails arrive in the right order, and each one contains the time of its alert. They are also kept during a restart of Warden (see [History and Restart](#-history-and-restart)). The log always contains all alerts.
 - **Rejected email:** If the mail server finally rejects an email, for example as spam, Warden does not send it again. Otherwise, it would block all further alerts.
 
 **The password must not be in `appsettings.json`,** because that file is in the repository. Use one of these places instead:
@@ -253,7 +284,7 @@ The default settings are made for a local test server. For a real mail server, u
 
 Warden writes its log to the console and to the folder `logs` next to `Warden.exe`, also when it runs as a Windows service. A new file starts every day and after 20 MB. The last 31 files are kept.
 
-The log contains every change of a pair's state. Health checks are only logged when their result changes, for example `Service OrderService.Main: Stopped`. A lasting problem is repeated once per hour. The log therefore stays readable, even during a long outage.
+The log contains every change of a pair's state with its reason. Health checks are only logged when their result changes, for example `Service OrderService.Main: Stopped`. A lasting problem is repeated once per hour. The log therefore stays readable, even during a long outage.
 
 The section `Serilog` in `appsettings.json` contains all settings:
 
@@ -304,7 +335,7 @@ Start-Service "WardenMonitor"
 
 > ⚠️ **Only administrators may change files in this folder.** The service has full access to the computer (`LocalSystem`). Whoever can replace `Warden.exe` gets the same access, and whoever can change the settings decides which services Warden starts and stops. `C:\Program Files` is protected by default. A new folder directly on `C:\`, for example `C:\Warden`, is not: By default, every signed-in user can change files there.
 
-If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. If it is returning to the main service at this moment (`Recovering`), it stops the main service again, so only the fallback keeps running. After its next start, it tries the return again. Finally, Warden sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden checks both services after its next start. If both are running, it stops the fallback. If the main service is not healthy, it starts the fallback.
+If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. If it is returning to the main service at this moment (`Recovering`), it stops the main service again, so only the fallback keeps running. After its next start, it tries the return again. Finally, Warden sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. It sends the remaining ones after its next start. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden continues from its last saved state (see [History and Restart](#-history-and-restart)). It also checks both services. If the main service is healthy, it stops the fallback. Otherwise, it makes sure that the fallback is running.
 
 ---
 
@@ -316,6 +347,7 @@ By default, the API is available at `http://localhost:5000`. Another address can
 |--------|-------|-------------|
 | `GET` | `/api/v1/pairs` | All monitored pairs with current state |
 | `GET` | `/api/v1/pairs/{name}` | Single pair by name – `404` if not found |
+| `GET` | `/api/v1/pairs/{name}/history` | Last state changes of a pair, beginning with the newest one – `404` if not found. `?limit=` sets how many are returned (`1` to `1000`, `100` by default). |
 | `GET` | `/health/live` | `200` as long as Warden answers |
 | `GET` | `/health/ready` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
 | `GET` | `/health` | Like `/health/ready`, but also shows why no emails can be sent |
@@ -342,6 +374,19 @@ Example response:
 - All times are in UTC. `lastCheckedAt` shows whether the values are up to date. During a failover or a recovery, it can be a few minutes old.
 - Before the first check, both health values and `lastCheckedAt` are `null`. Without a fallback (`None`), `lastFallbackHealth` is always `null`.
 
+Example response of the history:
+
+```json
+[
+  {
+    "time": "2026-11-29T18:30:05.1234567+00:00",
+    "from": "Degraded",
+    "to": "FallbackActive",
+    "reason": "The main service failed 3 checks in a row (status: Crashed)."
+  }
+]
+```
+
 `/health` and `/health/ready` only show whether Warden itself works. A service that is down is not an error of Warden, so it does not change the result:
 
 ```json
@@ -360,7 +405,7 @@ Example response:
 ## 🔒 Security Considerations
 
 - **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It has no login and no encryption. By default, it can only be reached from the same computer (`localhost`).
-- **Access from the network:** The API shows the names and states of all pairs. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. Keep Warden itself on `localhost`, so nobody can bypass the proxy.
+- **Access from the network:** The API shows the names, the states and the history of all pairs. The reasons can contain error messages, for example if a service could not be started. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. Keep Warden itself on `localhost`, so nobody can bypass the proxy.
 - **Docker Socket:** Warden accesses the local Docker, through the `docker_engine` pipe on Windows and `/var/run/docker.sock` on Linux. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
 
 ---
@@ -459,11 +504,18 @@ Example response:
 - All time limits and pauses use `TimeProvider`, including the retries of Polly. The tests replace it with a fake clock and check exact times.
 - An architecture test reads the metadata of `Warden.dll` and fails if any code uses the real clock, for example `DateTime.UtcNow` or `Task.Delay` without a `TimeProvider`.
 
+**History for people, checkpoint for Warden**
+- New changes are added at the end of `history.jsonl` (JSON Lines). A damaged line, for example after a power failure, does not affect the others. Only once most lines are no longer needed, the file is rewritten.
+- `checkpoint.json` is small and always replaced completely: Warden writes a new file and then renames it. The old state is therefore kept if something goes wrong in the meantime.
+- Both files are saved in the background. A slow or full disk must never delay a failover.
+- An unsent email is saved before the state that belongs to it, or together with it. In the worst case, a crash therefore repeats an alert. The other way round, the saved state could hide an outage that nobody knows about.
+- The random simulation also restarts Warden and lets it crash at any time. After every check, it compares what the admin knows with what is really happening.
+
 **Fire-and-forget for email dispatch**
 - If awaited, an email could block the monitoring tick for more than 4 minutes: up to 4 attempts of 1 minute each, plus the pauses (2s + 4s + 8s)
 - `Task.Run` decouples SMTP dispatch from the health-check cycle; failures still reach the logger
 - The emails of a pair are sent one after another, so they arrive in the right order
-- When Warden is stopped, it waits up to 30 seconds for emails that are still being sent
+- When Warden is stopped, it waits up to 30 seconds for emails that are still being sent. The remaining ones are saved for its next start.
 
 **Dedicated timeout token for Docker operations**
 - The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`
@@ -477,7 +529,7 @@ Example response:
 
 This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability. It runs for every push and pull request to `master`:
 
-- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests, including the architecture tests. Then it publishes Warden, starts it and checks that it really monitors something (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
+- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests, including the architecture tests. Then it publishes Warden, starts it, checks that it really monitors something, and that it keeps its history after a restart (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
 - **Demo**: Builds the [demo](#-demo) and plays it with real containers: outage, failover, alert and the return to the main server (`demo/test.sh`).
 - **Linting**: Checks the formatting and the rules in `.editorconfig` via `dotnet format --verify-no-changes`. In the CI, compiler warnings are errors.
 - **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.

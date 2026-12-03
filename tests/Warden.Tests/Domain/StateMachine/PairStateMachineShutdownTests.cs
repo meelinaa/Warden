@@ -42,7 +42,7 @@ public class PairStateMachineShutdownTests : PairSimulation
 
         // It is no failure, so there is no email. The log shows the change.
         Assert.Empty(_failedRecoveries);
-        Assert.Equal("The state has changed from Recovering to FallbackActive.", _stateChanges.Last());
+        Assert.Equal("Recovering -> FallbackActive", Transitions.Last());
     }
 
     // [C]ROSS-CHECK: After its next start, Warden tries the recovery again

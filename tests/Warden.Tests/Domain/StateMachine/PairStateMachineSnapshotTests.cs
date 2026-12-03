@@ -62,9 +62,9 @@ public class PairStateMachineSnapshotTests : PairSimulation
 
     // [R]IGHT: The first result decides about the state. A failed check never makes the pair healthy, not even for a moment.
     [Theory]
-    [InlineData(HealthStatus.Running, "The state has changed from Startup to Healthy.")]
-    [InlineData(HealthStatus.Crashed, "The state has changed from Startup to Degraded.")]
-    [InlineData(HealthStatus.Stopped, "The state has changed from Startup to Degraded.")]
+    [InlineData(HealthStatus.Running, "Startup -> Healthy")]
+    [InlineData(HealthStatus.Crashed, "Startup -> Degraded")]
+    [InlineData(HealthStatus.Stopped, "Startup -> Degraded")]
     public async Task FirstCheck_LeavesStartup(HealthStatus status, string expected)
     {
         // Arrange
@@ -75,7 +75,7 @@ public class PairStateMachineSnapshotTests : PairSimulation
         await TickAsync(machine);
 
         // Assert
-        Assert.Equal([expected], _stateChanges);
+        Assert.Equal([expected], Transitions);
     }
 
     // [B]OUNDARY: With a threshold of 1, a failed first check is enough for a failover
@@ -146,7 +146,7 @@ public class PairStateMachineSnapshotTests : PairSimulation
         await TickUntilAsync(machine, PairState.Healthy);
 
         // Assert
-        Assert.DoesNotContain(_stateChanges, change => change.Contains("FallbackActive"));
+        Assert.DoesNotContain(_stateChanges, change => change.To == PairState.FallbackActive);
         Assert.Null(machine.LastFallbackHealth);
         Assert.StartsWith("The main service for TestPair failed. There is no fallback. ", Assert.Single(_crashes));
     }
@@ -208,13 +208,13 @@ public class PairStateMachineSnapshotTests : PairSimulation
         // Assert
         Assert.Equal(
             [
-                "The state has changed from Startup to Healthy.",
-                "The state has changed from Healthy to Degraded.",
-                "The state has changed from Degraded to FallbackActive.",
-                "The state has changed from FallbackActive to Recovering.",
-                "The state has changed from Recovering to Healthy."
+                "Startup -> Healthy",
+                "Healthy -> Degraded",
+                "Degraded -> FallbackActive",
+                "FallbackActive -> Recovering",
+                "Recovering -> Healthy"
             ],
-            _stateChanges);
+            Transitions);
     }
 
     // [C]ROSS-CHECK: The change is reported before the failover begins. Otherwise, the log would have the wrong order.
@@ -224,14 +224,14 @@ public class PairStateMachineSnapshotTests : PairSimulation
         // Arrange
         var machine = await CreateHealthyPairAsync(new PairPolicy { FailureThreshold = 1 });
         string? lastChange = null;
-        _fallback.OnStart = () => lastChange = _stateChanges.Last();
+        _fallback.OnStart = () => lastChange = Transitions.Last();
         _main.Status = HealthStatus.Crashed;
 
         // Act
         await TickAsync(machine);
 
         // Assert
-        Assert.Equal("The state has changed from Degraded to FallbackActive.", lastChange);
+        Assert.Equal("Degraded -> FallbackActive", lastChange);
     }
 
     // [R]IGHT: A snapshot never changes. Otherwise, its values could change while the API is reading them.
