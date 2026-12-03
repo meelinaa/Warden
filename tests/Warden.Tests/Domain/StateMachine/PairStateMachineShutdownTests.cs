@@ -124,6 +124,27 @@ public class PairStateMachineShutdownTests : PairSimulation
         Assert.Contains(_stateChanges, change => change.Reason == "The main service is running, because Warden had already started it before.");
     }
 
+    // [B]OUNDARY: After a failed attempt to stop main, it can still stop later. If someone starts it again after that, it was not Warden.
+    [Fact]
+    public async Task ShutDownAsync_StopsNothing_WhenMainStoppedLateAndWasStartedByHand()
+    {
+        // Arrange
+        var machine = await CreateRecoveringPairAsync();
+        (_main.Status, _main.StopError) = (HealthStatus.Crashed, new Exception("no reaction"));
+        await TickUntilAsync(machine, PairState.FallbackActive);
+        (_main.Status, _main.StopError) = (HealthStatus.Stopped, null);
+        await TickAsync(machine);
+        _main.Status = HealthStatus.Running;
+        await TickUntilAsync(machine, PairState.Recovering);
+
+        // Act
+        await machine.ShutDownAsync();
+
+        // Assert
+        Assert.Equal((PairState.Recovering, HealthStatus.Running), (machine.CurrentState, _main.Status));
+        Assert.Equal("The main service is running again, although Warden has not started it.", _stateChanges.Last().Reason);
+    }
+
     // [E]RROR: If the fallback is not running, stopping the main service could leave nothing running
     [Theory]
     [InlineData(HealthStatus.Stopped)]

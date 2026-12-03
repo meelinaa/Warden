@@ -78,18 +78,19 @@ public class PairStateMachineRestartTests : PairSimulation
     }
 
     // [B]OUNDARY: A single successful check begins the recovery. If it fails, this is also the time to repeat the failover.
-    // The fallback gets a fresh start, because it may be broken, for example because the main service was using its port.
+    // The fallback may be broken, for example because the main service was using its port. With enough failed checks, it gets a fresh start.
     [Fact]
     public async Task Restart_RepeatsFailover_WhenTheRecoveryFails()
     {
         // Arrange
-        var machine = await CreateHealthyPairAsync(Policy);
+        var machine = await CreateHealthyPairAsync(Policy with { RecoveryThreshold = 3 });
         await FailOverAsync(machine);
         (_main.Status, _fallback.Status) = (HealthStatus.Running, HealthStatus.Crashed);
 
         // Act
-        machine = Restart(machine);
-        await TickUntilAsync(machine, PairState.Recovering);
+        machine = Restart(machine, Policy with { RecoveryThreshold = 3 });
+        await TickAsync(machine, times: 2);
+        Assert.Equal(PairState.Recovering, machine.CurrentState);
         _main.Status = HealthStatus.Crashed;
         await TickUntilAsync(machine, PairState.FallbackActive);
 
@@ -102,6 +103,121 @@ public class PairStateMachineRestartTests : PairSimulation
         await TickAsync(machine, times: 4);
         Assert.Equal(2, _main.Stops); // The failover is not repeated again.
         Assert.Empty(_repeatedFailovers);
+    }
+
+    // [B]OUNDARY: If only Warden was restarted, the fallback is in use. Single failed checks must not interrupt it, for example timeouts.
+    // It gets a fresh start after the usual number of checks. If it fails during the repeated failover, the checks before it count as well.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1)]
+    [InlineData(0)] // It only fails after the repeated failover.
+    public async Task Restart_GivesFallbackAFreshStart_OnlyAfterEnoughFailedChecks(int failedChecks)
+    {
+        // Arrange: If the fallback hangs, starting it has no effect
+        var policy = Policy with { AutomaticRecovery = false };
+        var machine = await CreateHealthyPairAsync(policy);
+        await FailOverAsync(machine);
+        _fallback.OnStart = () => _fallback.StatusAfterStart = _fallback.Status == HealthStatus.Crashed ? HealthStatus.Crashed : HealthStatus.Running;
+
+        // Act & Assert
+        machine = Restart(machine, policy);
+        await TickAsync(machine, times: 3 - failedChecks);
+        _fallback.Status = HealthStatus.Crashed;
+        await TickAsync(machine, times: failedChecks);
+        Assert.Single(_repeatedFailovers);
+
+        await TickAsync(machine, times: 2 - failedChecks);
+        Assert.Equal((0, HealthStatus.Crashed, 0), (_fallback.Stops, _fallback.Status, _failures.Count));
+
+        await TickAsync(machine);
+        Assert.Equal((1, HealthStatus.Running, 1), (_fallback.Stops, _fallback.Status, _failures.Count));
+
+        await TickAsync(machine, times: 2);
+        Assert.Single(_recoveries);
+    }
+
+    // [B]OUNDARY: After its fresh start, the fallback may need some time to become ready. The checks before that no longer count,
+    // and it is not interrupted again.
+    [Fact]
+    public async Task Restart_GivesFallbackTime_AfterItsFreshStart()
+    {
+        // Arrange
+        var policy = Policy with { AutomaticRecovery = false };
+        var machine = await CreateHealthyPairAsync(policy);
+        await FailOverAsync(machine);
+        (_fallback.Status, _fallback.StatusAfterStart) = (HealthStatus.Crashed, HealthStatus.Crashed);
+
+        // Act & Assert: The failover is repeated after the third check
+        machine = Restart(machine, policy);
+        await TickAsync(machine, times: 3 + 2);
+        Assert.Equal((1, 0), (_fallback.Stops, _failures.Count));
+
+        await TickAsync(machine, times: 10);
+        Assert.Equal((1, 1), (_fallback.Stops, _failures.Count));
+    }
+
+    // [I]NVERSE: A single failed check at the moment of the repeated failover changes nothing
+    [Fact]
+    public async Task Restart_DoesNotInterruptFallback_AfterASingleFailedCheck()
+    {
+        // Arrange
+        var policy = Policy with { AutomaticRecovery = false };
+        var machine = await CreateHealthyPairAsync(policy);
+        await FailOverAsync(machine);
+
+        // Act
+        machine = Restart(machine, policy);
+        await TickAsync(machine, times: 2);
+        _fallback.Status = HealthStatus.Crashed;
+        await TickAsync(machine);
+        _fallback.Status = HealthStatus.Running;
+        await TickAsync(machine, times: 100);
+
+        // Assert
+        Assert.Single(_repeatedFailovers);
+        Assert.Equal(0, _fallback.Stops);
+        Assert.Empty(_failures);
+    }
+
+    // [C]ROSS-CHECK: A fallback that is known to have failed is not in use, so it gets a fresh start without further checks.
+    // Otherwise, Warden would already have started main again before that, and main could take the port of the fallback.
+    [Fact]
+    public async Task Restart_GivesFailedFallbackAFreshStart_WithoutFurtherChecks()
+    {
+        // Arrange
+        var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.GetUtcNow()) { IsFallbackFailureReported = true };
+        _fallback.Status = HealthStatus.Crashed;
+
+        // Act: The main service only works for a single check
+        var machine = CreateNewPair(Policy, checkpoint);
+        await TickAsync(machine);
+        Assert.Equal((PairState.Recovering, 0), (machine.CurrentState, _fallback.Stops));
+        _main.Status = HealthStatus.Crashed;
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Equal((PairState.FallbackActive, HealthStatus.Stopped), (machine.CurrentState, _main.Status));
+        Assert.Equal((1, 1, HealthStatus.Running), (_fallback.Stops, _fallback.Starts, _fallback.Status));
+    }
+
+    // [E]RROR: The main service may be running after a restart of the server. Until the failover is repeated, the fallback is
+    // therefore not started, not even if its failure has already been reported. Both could need the same port.
+    [Fact]
+    public async Task Restart_DoesNotStartFallback_BeforeFailoverIsRepeated()
+    {
+        // Arrange
+        var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.GetUtcNow()) { IsFallbackFailureReported = true };
+        _main.Status = HealthStatus.Crashed;
+        var mainWhenFallbackStarted = new List<HealthStatus>();
+        _fallback.OnStart = () => mainWhenFallbackStarted.Add(_main.Status);
+
+        // Act
+        var machine = CreateNewPair(Policy with { AutomaticRecovery = false }, checkpoint);
+        await TickAsync(machine, times: 5);
+
+        // Assert
+        Assert.Equal([HealthStatus.Stopped], mainWhenFallbackStarted);
+        Assert.Single(_recoveries);
     }
 
     // [I]NVERSE: Once the outage is over, there is nothing to repeat. A later outage has a normal failover.
@@ -454,6 +570,29 @@ public class PairStateMachineRestartTests : PairSimulation
         Assert.Equal(
             ["24", "48", "72"],
             _maintenanceChanges.Select(message => message.Replace("TestPair has been in maintenance mode for ", "").Split(' ')[0]));
+    }
+
+    // [B]OUNDARY: If the clock was set back, the last report seems to be in the future. It then counts as a report from now.
+    // Otherwise, there would be no reminder until that time if Warden is restarted every day.
+    [Fact]
+    public async Task Restart_RemindsAfter24Hours_WhenTheLastReportIsInTheFuture()
+    {
+        // Arrange
+        var start = _time.GetUtcNow();
+        var checkpoint = new PairCheckpoint(PairState.Maintenance, start - TimeSpan.FromDays(1)) { MaintenanceReportedAt = start + TimeSpan.FromDays(30) };
+
+        // Act
+        var machine = CreateNewPair(Policy, checkpoint);
+        var lastReportAt = machine.Checkpoint.MaintenanceReportedAt;
+        _time.Advance(TimeSpan.FromHours(23.5));
+        machine = Restart(machine);
+        await TickAsync(machine);
+        var remindersBefore = _maintenanceChanges.Count;
+        _time.Advance(TimeSpan.FromHours(0.5));
+        await TickAsync(machine);
+
+        // Assert
+        Assert.Equal((start, 0, 1), (lastReportAt, remindersBefore, _maintenanceChanges.Count));
     }
 
     // [B]OUNDARY: If the clock was set back during the restart, the last report seems to be in the future. The next reminder

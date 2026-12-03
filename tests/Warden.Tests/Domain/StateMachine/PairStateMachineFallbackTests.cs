@@ -345,9 +345,11 @@ public class PairStateMachineFallbackTests : PairSimulation
         Assert.Equal(1, _fallback.Starts);
     }
 
-    // [C]ROSS-CHECK: Failed checks from an earlier outage do not count in the next one
-    [Fact]
-    public async Task NextFailover_DoesNotCountEarlierFallbackFailures()
+    // [C]ROSS-CHECK: Failed checks from an earlier outage do not count in the next one, even if someone has already started the fallback
+    [Theory]
+    [InlineData(HealthStatus.Stopped)]
+    [InlineData(HealthStatus.Running)]
+    public async Task NextFailover_DoesNotCountEarlierFallbackFailures(HealthStatus fallbackStatus)
     {
         // Arrange: First outage with two failed checks of the fallback, one below the threshold
         var machine = await CreateHealthyPairAsync(failureThreshold: 3, recoveryThreshold: 1);
@@ -359,7 +361,7 @@ public class PairStateMachineFallbackTests : PairSimulation
         Assert.Equal(PairState.Healthy, machine.CurrentState);
 
         // Act: Second outage, in which the fallback starts slowly
-        _fallback.StatusAfterStart = HealthStatus.Crashed;
+        (_fallback.Status, _fallback.StatusAfterStart) = (fallbackStatus, HealthStatus.Crashed);
         await FailOverAsync(machine);
         await TickAsync(machine); // Only the first failed check in this outage
 

@@ -25,11 +25,11 @@ internal sealed class MaintenanceReminder(TimeProvider timeProvider)
     /// </summary>
     public void Continue(DateTimeOffset lastReportAt)
     {
-        LastReportAt = lastReportAt;
+        // If the clock was set back in the meantime, the last report seems to be in the future, so it counts as a report from now.
+        // Otherwise, there would be no reminder until that time if Warden is restarted every day.
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        LastReportAt = lastReportAt < now ? lastReportAt : now;
+        _timeBeforeRestart = now - LastReportAt;
         _startedAt = timeProvider.GetTimestamp();
-
-        // If the clock was set back in the meantime, the last report seems to be in the future.
-        TimeSpan timeSinceReport = timeProvider.GetUtcNow() - lastReportAt;
-        _timeBeforeRestart = timeSinceReport > TimeSpan.Zero ? timeSinceReport : TimeSpan.Zero;
     }
 }

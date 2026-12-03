@@ -180,14 +180,16 @@ public class PairStateMachineRecoveryTests : PairSimulation
 
     // [B]OUNDARY: A main service that Warden has started may need some time to become healthy, but not forever
     [Theory]
-    [InlineData(2, PairState.Recovering)]
-    [InlineData(3, PairState.FallbackActive)]
-    public async Task StartedMainService_HasTimeUntilFailureThreshold(int failedChecks, PairState expectedState)
+    [InlineData(HealthStatus.Crashed, 2, PairState.Recovering)] // The process runs, but its health check still fails.
+    [InlineData(HealthStatus.Crashed, 3, PairState.FallbackActive)]
+    [InlineData(HealthStatus.Stopped, 2, PairState.Recovering)] // The process has not been started yet.
+    [InlineData(HealthStatus.Stopped, 3, PairState.FallbackActive)]
+    public async Task StartedMainService_HasTimeUntilFailureThreshold(HealthStatus statusAfterStart, int failedChecks, PairState expectedState)
     {
         // Arrange: The main service was healthy before the outage. This must not shorten its time to start.
         var machine = await CreateHealthyPairAsync(Policy);
         await TickAsync(machine, times: 3);
-        _main.StatusAfterStart = HealthStatus.Crashed; // The process runs, but its health check still fails
+        _main.StatusAfterStart = statusAfterStart;
         await FailOverAsync(machine);
         await TickUntilAsync(machine, PairState.Recovering);
 

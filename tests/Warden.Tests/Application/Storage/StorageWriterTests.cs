@@ -21,7 +21,7 @@ public class StorageWriterTests
 
     public StorageWriterTests()
     {
-        _history = new PairHistory(_historyStore);
+        _history = new PairHistory(_historyStore, NullLogger<PairHistory>.Instance);
         _checkpoints = new Checkpoints(_checkpointStore, NullLogger<Checkpoints>.Instance, _time);
         _sut = new StorageWriter(_history, _checkpoints, _logger, _time);
     }

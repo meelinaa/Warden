@@ -203,6 +203,14 @@ public class PairStateMachine
         if (mainResult == CheckResult.Success && _machine.CanFire(PairTrigger.Initialized))
             await FireAsync(PairTrigger.Initialized, "The main service is running.");
 
+        // Once the main service is stopped, it no longer counts as started by Warden, even if it stopped late, after a failed attempt to stop it.
+        // If it is running again later, it was not Warden that has started it.
+        if (status == HealthStatus.Stopped && _machine.State is PairState.FallbackActive or PairState.MainDown)
+            _isMainStartedByWarden = false;
+
+        if (_mustRepeatFailover)
+            _fallback.Observe(fallbackStatus);
+
         PairState previousState = _machine.State;
         int previousOperations = OperationCount;
         switch (mainResult)
@@ -228,7 +236,7 @@ public class PairStateMachine
                 await _fallback.StopIfRunningAsync(fallbackStatus);
                 break;
 
-            case PairState.FallbackActive or PairState.Recovering when !IsComingBack(mainResult, status):
+            case PairState.FallbackActive or PairState.Recovering when !_mustRepeatFailover && !IsComingBack(mainResult, status):
                 await _fallback.SuperviseAsync(fallbackStatus);
                 break;
         }

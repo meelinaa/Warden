@@ -4,7 +4,7 @@ namespace Warden.Application.Storage;
 /// The last changes of the state of all pairs. Adding an entry never waits for the disk, because <see cref="StorageWriter"/>
 /// saves the entries later. Several threads may use this class at the same time, except for loading and saving.
 /// </summary>
-public sealed class PairHistory(IHistoryStore store)
+public sealed class PairHistory(IHistoryStore store, ILogger<PairHistory> logger)
 {
     /// <summary>
     /// How many entries are kept for each pair.
@@ -16,7 +16,6 @@ public sealed class PairHistory(IHistoryStore store)
     private long _lastNumber;
     private long _lastSavedNumber;
     private int _storedCount; // Also includes old entries that are no longer needed
-    private bool _hasTooManyStoredEntries;
 
     /// <summary>
     /// Loads the entries that were saved before the last restart. Has to be called before all other methods.
@@ -59,8 +58,7 @@ public sealed class PairHistory(IHistoryStore store)
 
     /// <summary>
     /// Saves all new entries. If this fails, they are saved the next time. Old entries are only removed from the store
-    /// once they make up most of it. Otherwise, all entries would have to be written every time. If removing them fails,
-    /// it is repeated the next time, but new entries are still saved.
+    /// once they make up most of it. Otherwise, all entries would have to be written every time.
     /// </summary>
     public async Task SaveAsync()
     {
@@ -69,7 +67,7 @@ public sealed class PairHistory(IHistoryStore store)
         HistoryEntry[] newEntries;
         lock (_lock)
         {
-            if (_lastNumber == _lastSavedNumber && !_hasTooManyStoredEntries)
+            if (_lastNumber == _lastSavedNumber)
                 return;
 
             lastNumber = _lastNumber;
@@ -78,19 +76,28 @@ public sealed class PairHistory(IHistoryStore store)
             newEntries = [.. ordered.Where(numbered => numbered.Number > _lastSavedNumber).Select(numbered => numbered.Entry)];
         }
 
-        if (newEntries.Length > 0)
+        await store.AppendAsync(newEntries);
+        _storedCount += newEntries.Length;
+        _lastSavedNumber = lastNumber;
+
+        if (_storedCount > 2 * allEntries.Length + MaxEntries)
+            await RemoveOldEntriesAsync(allEntries);
+    }
+
+    /// <summary>
+    /// Only keeps the entries that are still needed. If this fails, for example because another program is using the file,
+    /// nothing is lost. It is repeated when there are new entries.
+    /// </summary>
+    private async Task RemoveOldEntriesAsync(HistoryEntry[] neededEntries)
+    {
+        try
         {
-            await store.AppendAsync(newEntries);
-            _storedCount += newEntries.Length;
-            _lastSavedNumber = lastNumber;
+            await store.ReplaceAsync(neededEntries);
+            _storedCount = neededEntries.Length;
         }
-
-        _hasTooManyStoredEntries = _storedCount > 2 * allEntries.Length + MaxEntries;
-        if (!_hasTooManyStoredEntries)
-            return;
-
-        await store.ReplaceAsync(allEntries);
-        _storedCount = allEntries.Length;
-        _hasTooManyStoredEntries = false;
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Old entries cannot be removed from the history ({Error}). New ones are still saved. Warden tries again after the next change.", ex.Message);
+        }
     }
 }

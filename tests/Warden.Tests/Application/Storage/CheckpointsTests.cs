@@ -304,7 +304,8 @@ public class CheckpointsTests
         await save;
 
         // Assert
-        Assert.Equal((LogLevel.Error, "The last state can neither be replaced nor deleted (access denied). If you restart Warden before this works again, "
-            + "delete checkpoint.json first. Otherwise, Warden may not report a new outage."), Assert.Single(_logger.Entries.Select(entry => (entry.Level, entry.Message))));
+        Assert.Equal((LogLevel.Error, "The state can neither be saved nor deleted (access denied). If Warden is restarted before this works again, "
+            + "first delete all files in its data folder that begin with \"checkpoint\". Otherwise, Warden may not report a new outage."),
+            Assert.Single(_logger.Entries.Select(entry => (entry.Level, entry.Message))));
     }
 }

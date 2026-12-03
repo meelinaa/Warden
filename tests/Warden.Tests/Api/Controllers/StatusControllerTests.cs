@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Warden.Api.Contracts;
 using Warden.Api.Controllers;
@@ -13,7 +14,7 @@ namespace Warden.Tests.Api.Controllers;
 public class StatusControllerTests
 {
     private readonly PairManager _pairManager;
-    private readonly PairHistory _history = new(new FakeHistoryStore());
+    private readonly PairHistory _history = new(new FakeHistoryStore(), NullLogger<PairHistory>.Instance);
     private readonly StatusController _sut;
 
     public StatusControllerTests()

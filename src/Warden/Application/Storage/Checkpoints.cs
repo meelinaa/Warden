@@ -102,7 +102,8 @@ public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> log
 
     /// <inheritdoc/>
     /// <remarks>
-    /// If this is not possible, the old state is deleted, so it cannot hide an outage. After a restart, Warden then begins from the start.
+    /// If this is not possible, for example because the disk is full, the old state is deleted, so it cannot hide an outage.
+    /// After a restart, Warden then begins from the start.
     /// </remarks>
     public async Task SaveBeforeSendingAsync()
     {
@@ -134,14 +135,16 @@ public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> log
 
     private async Task SaveNowAsync()
     {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        bool wasJustSaved = timeProvider.GetElapsedTime(_savedAt) < SaveInterval;
         SavedState state;
+
         lock (_lock)
         {
-            bool isUpToDate = _pairs.Count == 0 || timeProvider.GetElapsedTime(_savedAt) < SaveInterval;
-            if (!_hasChanged && isUpToDate)
+            if (!_hasChanged && (wasJustSaved || _pairs.Count == 0))
                 return;
 
-            state = new SavedState(timeProvider.GetUtcNow(), new Dictionary<string, SavedPair>(_pairs));
+            state = new SavedState(now, new Dictionary<string, SavedPair>(_pairs));
             _hasChanged = false;
         }
 
@@ -166,8 +169,8 @@ public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> log
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "The last state can neither be replaced nor deleted ({Error}). If you restart Warden before this works again, "
-                + "delete checkpoint.json first. Otherwise, Warden may not report a new outage.", ex.Message);
+            logger.LogError(ex, "The state can neither be saved nor deleted ({Error}). If Warden is restarted before this works again, "
+                + "first delete all files in its data folder that begin with \"checkpoint\". Otherwise, Warden may not report a new outage.", ex.Message);
         }
     }
 

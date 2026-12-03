@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Warden.Application.Storage;
 using Warden.Domain.StateMachine;
 using Warden.Tests.TestDoubles;
@@ -7,11 +8,12 @@ namespace Warden.Tests.Application.Storage;
 public class PairHistoryTests
 {
     private readonly FakeHistoryStore _store = new();
+    private readonly CapturingLogger<PairHistory> _logger = new();
     private readonly PairHistory _sut;
 
     public PairHistoryTests()
     {
-        _sut = new PairHistory(_store);
+        _sut = new PairHistory(_store, _logger);
     }
 
     private static HistoryEntry CreateEntry(int number, string pair = "Shop")
@@ -147,7 +149,7 @@ public class PairHistoryTests
         var sut = _sut;
         if (isRestarted)
         {
-            sut = new PairHistory(_store);
+            sut = new PairHistory(_store, _logger);
             await sut.LoadAsync(CancellationToken.None);
         }
 
@@ -165,8 +167,8 @@ public class PairHistoryTests
         Assert.Equal(CreateEntries(2502, 3502), _store.Entries);
     }
 
-    // [E]RROR: Another program can prevent that old entries are removed, for example because it reads the file. New entries
-    // must still be saved. Warden keeps trying to remove the old ones, even without new entries.
+    // [E]RROR: Another program can prevent that old entries are removed, for example because it reads the file. Nothing gets lost,
+    // so this is only a warning. New entries are still saved, and with each of them, Warden tries again to remove the old ones.
     [Fact]
     public async Task SaveAsync_SavesNewEntries_WhenOldOnesCannotBeRemoved()
     {
@@ -181,18 +183,19 @@ public class PairHistoryTests
 
         // Act & Assert
         Add(CreateEntry(3001));
-        await Assert.ThrowsAsync<IOException>(_sut.SaveAsync);
+        await _sut.SaveAsync();
+        await _sut.SaveAsync(); // Without new entries, there is nothing to do.
         Assert.Equal(CreateEntries(1, 3001), _store.Entries);
-
-        await Assert.ThrowsAsync<IOException>(_sut.SaveAsync);
-        Assert.Equal(CreateEntries(1, 3001), _store.Entries); // Nothing was saved twice.
+        Assert.Equal((4, 1), (_store.Appends, _store.Replacements));
+        Assert.Equal((LogLevel.Warning, "Old entries cannot be removed from the history (file in use). New ones are still saved. Warden tries again after the next change."),
+            Assert.Single(_logger.Entries.Select(entry => (entry.Level, entry.Message))));
 
         _store.ReplaceError = null;
+        Add(CreateEntry(3002));
         await _sut.SaveAsync();
-        Assert.Equal(CreateEntries(2002, 3001), _store.Entries);
-
-        await _sut.SaveAsync();
-        Assert.Equal((4, 3), (_store.Appends, _store.Replacements));
+        Assert.Equal(CreateEntries(2003, 3002), _store.Entries);
+        Assert.Equal((5, 2), (_store.Appends, _store.Replacements));
+        Assert.Single(_logger.Entries);
     }
 
     // [B]OUNDARY: The case of the name does not matter, like in the settings. If it is changed there, the history is kept.

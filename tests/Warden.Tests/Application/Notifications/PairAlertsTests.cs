@@ -609,7 +609,10 @@ public class PairAlertsTests
 
         // Assert
         Assert.Equal([Crashed], await GetSubjectsAsync(sut));
-        Assert.StartsWith("The emails for pair 'TestPair' are sent, although they have not been saved (", Assert.Single(_logger.Entries, e => e.Level == LogLevel.Error).Message);
+        var error = Assert.Single(_logger.Entries, entry => entry.Level == LogLevel.Error).Message;
+        Assert.StartsWith("An email for pair 'TestPair' is sent, although it and the current state have not been saved (", error);
+        Assert.EndsWith("). If Warden is restarted before this works again, first delete all files in its data folder that begin with \"checkpoint\". "
+            + "Otherwise, Warden may not report a new outage.", error);
     }
 
     // [I]NVERSE: Emails that Warden gives up are removed from the outbox. Otherwise, they would be sent after every restart.
@@ -733,6 +736,29 @@ public class PairAlertsTests
         Assert.Empty(_outbox.UnsentEmails);
     }
 
+    // [I]NVERSE: The old emails come from the saved state, so they can be sent at once. If they were saved again and this failed,
+    // the saved state would be deleted, although it is correct. There is no new email either, so the state stays as it is.
+    [Fact]
+    public async Task Resend_DoesNotSaveAnything()
+    {
+        // Arrange
+        var events = new ConcurrentQueue<string>();
+        _outbox.OnSave = () =>
+        {
+            events.Enqueue("saved");
+            return Task.CompletedTask;
+        };
+        var sut = CreateAlerts();
+        sut.EmailCreated += () => events.Enqueue("created");
+
+        // Act
+        sut.Resend([new(Crashed, "", _time.Start), new(Recovered, "", _time.Start)]);
+
+        // Assert
+        Assert.Equal([Crashed, Recovered], await GetSubjectsAsync(sut));
+        Assert.Empty(events);
+    }
+
     // [B]OUNDARY: The 24 hours also include the time before the restart. After that, the email would be out of date.
     [Fact]
     public async Task Resend_OnlySendsEmails_WithinTheirFirst24Hours()
@@ -750,16 +776,14 @@ public class PairAlertsTests
             Assert.Single(_logger.Entries.Select(entry => (entry.Level, entry.Message))));
     }
 
-    // [B]OUNDARY: If all old emails are out of date, they must not stay in the outbox. There is nothing to save before sending.
+    // [B]OUNDARY: If all old emails are out of date, they must not stay in the outbox
     [Fact]
     public void Resend_ClearsOutbox_WhenAllEmailsAreTooOld()
     {
         // Arrange
         UnsentEmail[] emails = [new("too old", "", _time.Start - TimeSpan.FromDays(3))];
         _outbox.Update("TestPair", emails);
-        _outbox.OnSave = () => throw new InvalidOperationException("There is no email.");
         var sut = CreateAlerts();
-        sut.EmailCreated += () => throw new InvalidOperationException("There is no new email.");
 
         // Act
         sut.Resend(emails);

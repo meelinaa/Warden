@@ -11,7 +11,7 @@ public interface ICheckpointStore
     Task<SavedState?> LoadAsync(CancellationToken ct);
 
     /// <summary>
-    /// Replaces the saved state. If this fails, the old one is kept.
+    /// Replaces the saved state. This is also possible while another program is reading it. If it fails, the old state is kept.
     /// </summary>
     Task SaveAsync(SavedState state);
 

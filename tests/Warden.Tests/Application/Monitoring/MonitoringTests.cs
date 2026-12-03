@@ -82,7 +82,7 @@ public abstract class MonitoringTests : IDisposable
 
     protected PairRunnerFactory CreateFactory(TimeProvider? time = null, IEmailNotifier? emailNotifier = null)
     {
-        History = new PairHistory(_historyStore);
+        History = new PairHistory(_historyStore, NullLogger<PairHistory>.Instance);
         Checkpoints = new Checkpoints(_checkpointStore, NullLogger<Checkpoints>.Instance, time ?? TimeProvider.System);
         return new PairRunnerFactory(Options.Create(_settings), _targetFactoryMock.Object, _pairManager,
             emailNotifier ?? _emailNotifierMock.Object, _maintenanceMode, History, Checkpoints, _logger, time ?? TimeProvider.System);

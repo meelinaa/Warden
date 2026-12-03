@@ -14,7 +14,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private readonly CheckStreak _checks = new(policy.PendingTimeout, timeProvider);
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private readonly RetryBackoff _stops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
-    private bool _hasBeenStable; // Since the failover or the last fresh start
+    private bool _hasBeenStable; // Since the failover or the last fresh start. If only Warden was restarted, it probably was stable before.
 
     /// <summary>
     /// True if a failure has been reported, until the fallback is stable again or the next failover begins.
@@ -32,22 +32,34 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     public bool IsAvailable => !IsFailureReported && !target.IsObserveOnly;
 
     /// <summary>
+    /// True after enough failed checks. Before that, the fallback may still be starting, or only single checks have failed.
+    /// A known failure needs no more patience.
+    /// </summary>
+    private bool HasFailed => IsFailureReported || _checks.Failures >= policy.FailureThreshold;
+
+    /// <summary>
     /// Starts the fallback for a failover.
     /// </summary>
     /// <param name="status">The last known status of the fallback.</param>
     /// <param name="isNewOutage">If true, problems from earlier outages no longer count. If false, the failover is only repeated
-    /// after a restart of Warden, so the admin still knows what has already been reported.</param>
+    /// after a restart of Warden. The admin still knows what has already been reported, and the fallback may be in use.</param>
     /// <returns>An error for <see cref="ReportStartFailureAsync"/>, or null if the fallback was started.</returns>
     public async Task<Exception?> StartForFailoverAsync(HealthStatus? status, bool isNewOutage)
     {
         // An unhealthy fallback that is already running needs a fresh start, for example if it did not get its port before.
-        if (status == HealthStatus.Crashed)
+        // If it may be in use, a single failed check is not enough for this.
+        bool needsFreshStart = status == HealthStatus.Crashed && (isNewOutage || HasFailed);
+        if (needsFreshStart)
             await StopTargetAsync();
 
-        _checks.Reset();
+        // If the fallback just keeps running, its checks still count. If it hangs later, it may be restarted.
+        bool keepsRunning = !isNewOutage && !needsFreshStart && status is HealthStatus.Running or HealthStatus.Crashed;
+        if (!keepsRunning)
+            _checks.Reset();
+
+        _hasBeenStable = keepsRunning;
         _starts.Reset();
         _stops.Reset();
-        _hasBeenStable = false;
 
         if (isNewOutage)
         {
@@ -76,6 +88,12 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         => ReportFailureAsync($"The fallback for {pairName} could not be started ({error.Message}).");
 
     /// <summary>
+    /// Only counts a check. Before the failover is repeated after a restart of Warden, the fallback must not be started yet,
+    /// because the main service may be running and using its port. The result decides whether it needs a fresh start.
+    /// </summary>
+    public void Observe(HealthStatus status) => _checks.Add(status);
+
+    /// <summary>
     /// Watches the fallback while it replaces the main service. If it fails, this is reported once
     /// and Warden keeps trying to start it, with growing pauses between the attempts.
     /// </summary>
@@ -89,8 +107,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
                 break;
 
             case CheckResult.Failure:
-                // Until the threshold is reached, the fallback may still be starting. A known failure needs no more patience.
-                if (IsFailureReported || _checks.Failures >= policy.FailureThreshold)
+                if (HasFailed)
                     await HandleFailureAsync(status);
                 break;
         }

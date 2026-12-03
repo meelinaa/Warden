@@ -60,7 +60,10 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
 
         // The summary names the latest alert, so every alert changes it. This must come first, because it is saved together with the email.
         if (_collectedAlerts.Count > 0)
-            ChangeOutbox(() => _unsentSummary = CreateEmail(SummarySubject, CreateSummary()));
+        {
+            UnsentEmail summary = CreateEmail(SummarySubject, CreateSummary());
+            ChangeOutbox(() => _unsentSummary = summary);
+        }
 
         if (!isCollected)
             SendEmail(subject, message);
@@ -70,6 +73,7 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
 
     /// <summary>
     /// Sends emails that Warden could not send before its restart, unless they are too old. Has to be called before all other alerts.
+    /// The emails and the state that belongs to them have already been saved, so they can be sent at once.
     /// </summary>
     public void Resend(IReadOnlyList<UnsentEmail> emails)
     {
@@ -79,7 +83,12 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
                 pairName, email.Subject, email.CreatedAt);
         }
 
-        SendInBackground([.. emails.Where(email => GetAge(email) < MaxRetryTime)]);
+        // All emails at once, because Warden could crash in between. This also removes the ones that are too old.
+        UnsentEmail[] currentEmails = [.. emails.Where(email => GetAge(email) < MaxRetryTime)];
+        ChangeOutbox(() => _unsentEmails.AddRange(currentEmails));
+
+        foreach (UnsentEmail email in currentEmails)
+            SendInBackground(email, saved: Task.CompletedTask);
     }
 
     /// <summary>
@@ -161,7 +170,17 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
         // The mail server may be available again, so the previous emails should not have to wait.
         // This must come first. Otherwise, it could also end the pause of the new email, if that fails very quickly.
         EndRetryPause();
-        SendInBackground([CreateEmail(subject, message)]);
+
+        UnsentEmail email = CreateEmail(subject, message);
+        ChangeOutbox(() =>
+        {
+            _unsentEmails.Add(email);
+            if (subject == SummarySubject)
+                _unsentSummary = null; // From now on, it is a normal email.
+        });
+
+        EmailCreated?.Invoke();
+        SendInBackground(email, saved: Task.Run(SaveOutboxAsync));
     }
 
     /// <summary>
@@ -171,42 +190,27 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
         $"{message}{Environment.NewLine}{Environment.NewLine}Time: {timeProvider.GetLocalNow():yyyy-MM-dd HH:mm:ss zzz}", timeProvider.GetUtcNow());
 
     /// <summary>
-    /// Sends emails in the background, after all previous ones. Before that, they are saved together with the current state.
+    /// Sends an email in the background, after all previous ones and after it has been saved together with the current state.
     /// </summary>
-    private void SendInBackground(UnsentEmail[] emails)
+    private void SendInBackground(UnsentEmail email, Task saved)
     {
-        ChangeOutbox(() => // Also without any emails, because old ones may still be in the outbox.
+        // While Warden is running, it does not matter if someone changes the clock of the computer.
+        TimeSpan remainingTime = MaxRetryTime - GetAge(email);
+        long startedAt = timeProvider.GetTimestamp();
+
+        Task previousEmails = PendingEmails;
+        PendingEmails = Task.Run(async () =>
         {
-            _unsentEmails.AddRange(emails);
-            if (emails.Any(email => email.Subject == SummarySubject))
-                _unsentSummary = null; // From now on, it is a normal email.
+            // Normally, there are no errors, because all of them are logged. An unexpected one must not stop all further emails.
+            await previousEmails.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await saved;
+            await SendWithRetriesAsync(email, () => timeProvider.GetElapsedTime(startedAt) >= remainingTime);
+            ChangeOutbox(() => _unsentEmails.RemoveAll(unsent => ReferenceEquals(unsent, email)));
         });
-        if (emails.Length == 0)
-            return;
-
-        EmailCreated?.Invoke();
-        Task saved = Task.Run(SaveOutboxAsync);
-
-        foreach (UnsentEmail email in emails)
-        {
-            // While Warden is running, it does not matter if someone changes the clock of the computer.
-            TimeSpan remainingTime = MaxRetryTime - GetAge(email);
-            long startedAt = timeProvider.GetTimestamp();
-
-            Task previousEmails = PendingEmails;
-            PendingEmails = Task.Run(async () =>
-            {
-                // Normally, there are no errors, because all of them are logged. An unexpected one must not stop all further emails.
-                await previousEmails.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                await saved;
-                await SendWithRetriesAsync(email, () => timeProvider.GetElapsedTime(startedAt) >= remainingTime);
-                ChangeOutbox(() => _unsentEmails.RemoveAll(unsent => ReferenceEquals(unsent, email)));
-            });
-        }
     }
 
     /// <summary>
-    /// Saves the outbox. If this fails or takes too long, the emails are sent nevertheless.
+    /// Saves the outbox. If this fails or takes too long, the email is sent nevertheless.
     /// </summary>
     private async Task SaveOutboxAsync()
     {
@@ -216,13 +220,15 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "The emails for pair '{PairName}' are sent, although they have not been saved ({Error}).", pairName, ex.Message);
+            logger.LogError(ex, "An email for pair '{PairName}' is sent, although it and the current state have not been saved ({Error}). If Warden is restarted "
+                + "before this works again, first delete all files in its data folder that begin with \"checkpoint\". Otherwise, Warden may not report a new outage.",
+                pairName, ex.Message);
         }
     }
 
     /// <summary>
     /// Changes the unsent emails and updates the outbox. Because of the lock, the last update is always the newest one.
-    /// If there are collected alerts, their summary is also in the outbox.
+    /// If there are collected alerts, their summary is also in the outbox. The change should be as short as possible.
     /// </summary>
     private void ChangeOutbox(Action change)
     {
