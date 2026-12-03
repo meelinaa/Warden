@@ -62,7 +62,7 @@ builder.Services.AddHealthChecks()
     .AddCheck<MonitoringHealthCheck>("monitoring")
     .AddCheck<EmailHealthCheck>("email");
 
-// Register OpenAPI – the native .NET 10 solution for typed schema generation from controller attributes and DTOs.
+// Register OpenAPI – the native .NET solution for typed schema generation from controller attributes and DTOs.
 builder.Services.AddOpenApi("v1", options =>
 {
     options.AddDocumentTransformer((document, context, ct) =>

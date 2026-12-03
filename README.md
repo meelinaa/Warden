@@ -1,10 +1,10 @@
 # Warden – Resilient Service Monitor & Failover Orchestrator
 
 [![CI](https://github.com/meelinaa/Warden/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/meelinaa/Warden/actions/workflows/ci.yml)
-[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
+[![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)](https://dotnet.microsoft.com/download/dotnet/11.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-brightgreen)](LICENSE)
 
-Warden is a background service built with **.NET 10**. It monitors the health of critical system components and automatically triggers failover when a primary service crashes or becomes unresponsive.
+Warden is a background service built with **.NET 11**. It monitors the health of critical system components and automatically triggers failover when a primary service crashes or becomes unresponsive.
 
 > **Note:** Warden is an orchestrator, not a provisioner. All monitored targets (Windows Services, Docker Containers) must already exist on the host. Warden only observes, starts, and stops them.
 
@@ -54,7 +54,7 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 
 ## 🛠️ Technical Highlights
 
-- **.NET 10 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
+- **.NET 11 Worker Service** – `BackgroundService` + `WebApplicationBuilder` running as a Windows Service
 - **Stateless State Machine** – declarative transition configuration with async entry actions
 - **MailKit for SMTP** – recommended by Microsoft instead of `System.Net.Mail.SmtpClient`
 - **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
@@ -285,7 +285,9 @@ Earlier versions of Warden used MailHog on the same ports. If it is still runnin
 
 ## 📦 Deployment (Windows Service)
 
-The server needs the .NET 10 and ASP.NET Core 10 runtimes. `dotnet --list-runtimes` must show `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` with version **10.0.13 or later**. Warden also starts with older 10.0 versions, but then it loads a library with known vulnerabilities from the runtime (`System.Security.Cryptography.Pkcs`).
+The server needs the .NET 11 and ASP.NET Core 11 runtimes. `dotnet --list-runtimes` must show `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` with version **11.0.0 or later**. Do not use a preview version, because some of them contain a library with known vulnerabilities (`System.Security.Cryptography.Pkcs`).
+
+On x64 servers, .NET 11 needs a processor with the [x86-64-v2 instructions](https://learn.microsoft.com/en-us/dotnet/core/compatibility/jit/11/minimum-hardware-requirements). Otherwise, Warden does not start. In a virtual machine, they may be missing because of its configured processor type.
 
 Quick start (run as Administrator):
 
@@ -316,7 +318,7 @@ By default, the API is available at `http://localhost:5000`. Another address can
 | `GET` | `/health/ready` | `200` if Warden monitors all pairs, otherwise `503` with the reason |
 | `GET` | `/health` | Like `/health/ready`, but also shows why no emails can be sent |
 | `GET` | `/scalar/v1` | Interactive API documentation (Scalar UI), only in development |
-| `GET` | `/openapi/v1.json` | Raw OpenAPI 3.1 schema, only in development |
+| `GET` | `/openapi/v1.json` | Raw OpenAPI 3.2 schema, only in development |
 
 Development means that the environment variable `DOTNET_ENVIRONMENT` is `Development`. `dotnet run` sets it automatically.
 
@@ -419,7 +421,7 @@ Example response:
 
 - Run `sc.exe query "WardenMonitor"` to check status
 - Check Windows Event Viewer → Windows Logs → Application for .NET runtime errors
-- Ensure the .NET 10 and ASP.NET Core 10 runtimes are installed: `dotnet --list-runtimes` (`dotnet --version` only shows the SDK)
+- Ensure the .NET 11 and ASP.NET Core 11 runtimes are installed: `dotnet --list-runtimes` (`dotnet --version` only shows the SDK)
 - Verify the `binPath` in the service registration points to the correct `.exe`
 
 ---

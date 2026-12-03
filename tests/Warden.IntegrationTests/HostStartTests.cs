@@ -1,12 +1,14 @@
 using System.Net;
-using System.Net.Http.Json;
 using Docker.DotNet;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Warden.Api.Contracts;
+using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
+using Warden.Domain.Monitoring;
 
 namespace Warden.IntegrationTests;
 
@@ -90,6 +92,31 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
         Assert.False(worker.ExecuteTask.IsFaulted);
     }
 
+    // [E]RROR: If no pair can be monitored, Warden ends with an error. Otherwise, systemd or Docker would think that
+    // someone has stopped it on purpose, and would not start it again. Before .NET 11, the exit code was 0.
+    [Fact]
+    public async Task Host_EndsWithError_WhenNoPairCanBeMonitored()
+    {
+        // Arrange: Disposing a factory stops its host again, so it would throw the same error. Only the host is disposed.
+        var failingFactory = new WardenApplicationFactory().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig
+            {
+                Name = "Shop",
+                Main = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://localhost" },
+                Fallback = new MonitorTargetConfig { Type = "None" }
+            }));
+            services.AddSingleton<IMonitorTargetFactory>(new FailingTargetFactory());
+        }));
+        using var host = failingFactory.Services.GetRequiredService<IHost>();
+
+        // Act
+        var error = await Record.ExceptionAsync(() => host.WaitForShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+
+        // Assert
+        Assert.Equal("This target cannot be created.", error?.Message);
+    }
+
     // [B]OUNDARY: Without pairs the API returns an empty list. This also proves that no test monitors real targets.
     [Fact]
     public async Task GetPairs_ReturnsEmptyList_WhenNoPairsAreConfigured()
@@ -111,5 +138,10 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private sealed class FailingTargetFactory : IMonitorTargetFactory
+    {
+        public IMonitorTarget Create(MonitorTargetConfig config) => throw new InvalidOperationException("This target cannot be created.");
     }
 }

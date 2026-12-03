@@ -12,7 +12,7 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # The major version of these packages must match the target framework (.NET 10).
+      # The major version of these packages must match the target framework (.NET 11).
       - dependency-name: "Microsoft.AspNetCore.*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.Extensions.*"
@@ -41,6 +41,6 @@ updates:
     cooldown:
       default-days: 14
     ignore:
-      # The images of .NET must match the target framework (.NET 10).
+      # The images of .NET must match the target framework (.NET 11).
       - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]

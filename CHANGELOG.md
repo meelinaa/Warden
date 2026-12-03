@@ -22,6 +22,9 @@ This file lists the important changes for everyone who uses Warden. The format f
 
 ### Changed
 
+- Warden needs the .NET 11 and ASP.NET Core 11 runtimes, version 11.0.0 or later. On x64 servers, the processor must support the x86-64-v2 instructions.
+- If no pair can be monitored, Warden ends with an error code, so systemd or Docker can start it again. Before, the exit code was 0.
+- The API documentation uses OpenAPI 3.2.
 - Warden only switches after several failed checks in a row (`FailureThreshold`, 3 by default). Before, a single one was enough.
 - During the automatic recovery, the main service and the fallback run at the same time. If this is not possible, set `AutomaticRecovery` to `false`.
 - Warden checks its configuration when it starts. If there is a mistake, for example a misspelled setting, it does not start. Only the types `WindowsService`, `Docker`, `Ping` and `None` are valid. Before, every type that contained "windows" or "docker" was accepted.
