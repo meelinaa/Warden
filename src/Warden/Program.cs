@@ -32,6 +32,7 @@ builder.Services.AddOptions<MonitorSettings>()
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IMonitorTargetFactory, MonitorTargetFactory>();
 builder.Services.AddSingleton<PairManager>();
+builder.Services.AddSingleton<PairRunnerFactory>();
 builder.Services.AddSingleton<SmtpEmailNotifier>();
 builder.Services.AddSingleton(services => new EmailStatus(services.GetRequiredService<SmtpEmailNotifier>()));
 builder.Services.AddSingleton<IEmailNotifier>(services => services.GetRequiredService<EmailStatus>());

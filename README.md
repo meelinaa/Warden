@@ -59,7 +59,8 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **MailKit for SMTP** – recommended by Microsoft instead of `System.Net.Mail.SmtpClient`
 - **Polly Retry Policy** – exponential backoff (2s → 4s → 8s) for transient SMTP failures. If the mail server is down for longer, the alerts are kept and sent later.
 - **Fire-and-forget email dispatch** – SMTP retries never block the monitoring tick
-- **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
+- **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events. They form a closed hierarchy (C# 15), so the compiler reports an event that is not handled.
+- **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
 
 ---
 
@@ -443,8 +444,13 @@ Example response:
 - With `Auto`, a local Mailpit still works without any TLS configuration.
 
 **Domain events over direct dependency**
-- `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises events such as `OnMainServiceCrashedAsync`
-- `Worker` subscribes to these events and passes the alerts on to `PairAlerts`, which sends them → SRP maintained
+- `PairStateMachine` has no knowledge of `IEmailNotifier` – it only raises events such as `MainServiceCrashed`
+- All events belong to a closed hierarchy (`closed`, new in C# 15). Their `switch` expressions need no default case, so the compiler warns if a new event is not handled. In the CI, this is an error.
+- `PairRunner` handles these events. It logs them and passes the alerts on to `PairAlerts`, which sends them → SRP maintained
+
+**One runner for each pair**
+- `PairRunner` checks one pair at regular intervals and brings its services into a safe state when Warden is stopped. `PairRunnerFactory` creates everything that it needs.
+- `Worker` only starts all runners and reports if a pair cannot be monitored. An error in one pair therefore does not affect the others.
 
 **Fire-and-forget for email dispatch**
 - If awaited, an email could block the monitoring tick for more than 4 minutes: up to 4 attempts of 1 minute each, plus the pauses (2s + 4s + 8s)
