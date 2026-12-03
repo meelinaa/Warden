@@ -43,16 +43,10 @@ public class PairStateMachine
     public HealthStatus? LastMainHealth => Snapshot.MainHealth;
     public HealthStatus? LastFallbackHealth => Snapshot.FallbackHealth;
 
-    public event Func<PairStateMachine, string, Task>? OnMainServiceCrashedAsync;
-    public event Func<PairStateMachine, string, Task>? OnMainServiceRecoveredAsync;
-    public event Func<PairStateMachine, string, Task>? OnRecoveryFailedAsync;
-    public event Func<PairStateMachine, string, Task>? OnFallbackFailedAsync;
-    public event Func<PairStateMachine, string, Task>? OnFallbackRecoveredAsync;
-    public event Func<PairStateMachine, string, Task>? OnFallbackStoppedAsync;
-    public event Func<PairStateMachine, string, Task>? OnFallbackStopFailedAsync;
-    public event Func<PairStateMachine, string, Task>? OnOperationFailedAsync;
-    public event Func<PairStateMachine, string, Task>? OnStateChangedAsync;
-    public event Func<PairStateMachine, string, Task>? OnMaintenanceChangedAsync;
+    /// <summary>
+    /// Reports everything that happens to the pair. The handlers are called one after another, and Warden waits for them.
+    /// </summary>
+    public event Func<PairEvent, Task>? OnEventAsync;
 
     /// <summary>
     /// Initializes a new instance of the PairStateMachine class and configures its state transitions.
@@ -88,7 +82,7 @@ public class PairStateMachine
         {
             _stateChangedAt = _timeProvider.GetUtcNow();
             UpdateSnapshot();
-            await NotifyAsync(OnStateChangedAsync, $"The state has changed from {transition.Source} to {transition.Destination}.");
+            await NotifyAsync(new StateChanged(transition.Source, transition.Destination));
         });
 
         // Without a fallback, nothing can replace the main service.
@@ -252,8 +246,8 @@ public class PairStateMachine
         _maintenanceStartedAt = _timeProvider.GetTimestamp();
         _nextMaintenanceReminder = MaintenanceReminderInterval;
 
-        return NotifyAsync(OnMaintenanceChangedAsync,
-            $"{Name} is in maintenance mode. Warden still checks its services, but neither starts nor stops them, so there is no failover.");
+        return NotifyAsync(new MaintenanceChanged(
+            $"{Name} is in maintenance mode. Warden still checks its services, but neither starts nor stops them, so there is no failover."));
     }
 
     /// <summary>
@@ -266,8 +260,7 @@ public class PairStateMachine
             return;
 
         _nextMaintenanceReminder += MaintenanceReminderInterval;
-        await NotifyAsync(OnMaintenanceChangedAsync,
-            $"{Name} has been in maintenance mode for {duration.TotalHours:0} hours. There is still no failover.");
+        await NotifyAsync(new MaintenanceChanged($"{Name} has been in maintenance mode for {duration.TotalHours:0} hours. There is still no failover."));
     }
 
     private Task EndMaintenanceAsync()
@@ -276,8 +269,7 @@ public class PairStateMachine
         _mainTarget.ForgetDependents();
         _fallbackTarget.ForgetDependents();
 
-        return NotifyAsync(OnMaintenanceChangedAsync,
-            $"The maintenance of {Name} has ended. Warden starts and stops its services again if necessary.");
+        return NotifyAsync(new MaintenanceChanged($"The maintenance of {Name} has ended. Warden starts and stops its services again if necessary."));
     }
 
     /// <summary>
@@ -288,13 +280,7 @@ public class PairStateMachine
     {
         _mainChecks.Reset();
         _recoverySchedule = new RecoverySchedule(_timeProvider, _policy.RecoveryDelay);
-        _fallback = new FallbackController(Name, _fallbackTarget, _policy, _timeProvider, TryAsync)
-        {
-            OnFailedAsync = message => NotifyAsync(OnFallbackFailedAsync, message),
-            OnRecoveredAsync = message => NotifyAsync(OnFallbackRecoveredAsync, message),
-            OnStoppedAsync = message => NotifyAsync(OnFallbackStoppedAsync, message),
-            OnStopFailedAsync = message => NotifyAsync(OnFallbackStopFailedAsync, message)
-        };
+        _fallback = new FallbackController(Name, _fallbackTarget, _policy, _timeProvider, TryAsync, NotifyAsync);
     }
 
     private void UpdateSnapshot() => Volatile.Write(ref _snapshot, CreateSnapshot());
@@ -331,7 +317,7 @@ public class PairStateMachine
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            await ReportOperationFailedAsync($"Health check of the {role} target for '{Name}' failed: {ex.Message}");
+            await NotifyAsync(new OperationFailed($"Health check of the {role} target for '{Name}' failed: {ex.Message}"));
             return HealthStatus.Crashed;
         }
     }
@@ -390,7 +376,7 @@ public class PairStateMachine
             : _fallbackTarget.IsObserveOnly ? "There is no fallback that Warden can start."
             : fallbackError is null ? "The fallback has been started."
             : "The fallback could not be started.";
-        await NotifyAsync(OnMainServiceCrashedAsync, $"The main service for {Name} failed. {fallbackResult} {DescribeWayBack()}");
+        await NotifyAsync(new MainServiceCrashed($"The main service for {Name} failed. {fallbackResult} {DescribeWayBack()}"));
 
         if (fallbackError is not null)
             await _fallback.ReportStartFailureAsync(fallbackError);
@@ -435,14 +421,14 @@ public class PairStateMachine
     private async Task ReportRecoveryFailureAsync(string reason)
     {
         string message = $"The return to the main service for {Name} failed. {reason}";
-        await ReportOperationFailedAsync(message);
+        await NotifyAsync(new OperationFailed(message));
 
         if (_recoveryStartedByWarden && _recoveryFailureReported)
             return;
 
         _recoveryFailureReported = true;
         string note = _recoveryStartedByWarden ? " Further failed attempts are only logged." : "";
-        await NotifyAsync(OnRecoveryFailedAsync, $"{message} {DescribeWayBack()}{note}");
+        await NotifyAsync(new RecoveryFailed($"{message} {DescribeWayBack()}{note}"));
     }
 
     /// <summary>
@@ -471,7 +457,7 @@ public class PairStateMachine
         Exception? dependentsError = await TryAsync("start dependents of main target", () => _mainTarget.StartDependentsAsync());
 
         string problem = dependentsError is null ? "" : $" {dependentsError.Message}";
-        await NotifyAsync(OnMainServiceRecoveredAsync, $"The main service for {Name} has recovered.{problem}");
+        await NotifyAsync(new MainServiceRecovered($"The main service for {Name} has recovered.{problem}"));
 
         if (stopError is not null)
             await _fallback.ReportStopFailureAsync(stopError);
@@ -489,29 +475,27 @@ public class PairStateMachine
         }
         catch (Exception ex)
         {
-            await ReportOperationFailedAsync($"Failed to {operation} for '{Name}': {ex.Message}");
+            await NotifyAsync(new OperationFailed($"Failed to {operation} for '{Name}': {ex.Message}"));
             return ex;
         }
     }
 
-    private Task ReportOperationFailedAsync(string message) => NotifyAsync(OnOperationFailedAsync, message, reportErrors: false);
-
     /// <summary>
     /// Calls the handlers one after another. A handler that fails affects neither the others nor the caller.
-    /// Its error is reported, except for handlers that report errors themselves.
+    /// Its error is reported, but only once. Otherwise, a handler that always fails would be called forever.
     /// </summary>
-    private async Task NotifyAsync(Func<PairStateMachine, string, Task>? handlers, string message, bool reportErrors = true)
+    private async Task NotifyAsync(PairEvent pairEvent)
     {
-        foreach (Func<PairStateMachine, string, Task> handler in Delegate.EnumerateInvocationList(handlers))
+        foreach (Func<PairEvent, Task> handler in Delegate.EnumerateInvocationList(OnEventAsync))
         {
             try
             {
-                await handler(this, message);
+                await handler(pairEvent);
             }
             catch (Exception ex)
             {
-                if (reportErrors)
-                    await ReportOperationFailedAsync($"A notification for '{Name}' failed: {ex.Message}");
+                if (pairEvent is not OperationFailed)
+                    await NotifyAsync(new OperationFailed($"A notification for '{Name}' failed: {ex.Message}"));
             }
         }
     }

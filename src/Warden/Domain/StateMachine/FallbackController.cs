@@ -7,8 +7,9 @@ namespace Warden.Domain.StateMachine;
 /// and stops it when it is no longer needed. <see cref="PairStateMachine"/> decides when this happens.
 /// </summary>
 /// <param name="tryAsync">Runs an operation on a target. An error is reported and returned instead of thrown.</param>
+/// <param name="notifyAsync">Informs the admin.</param>
 internal sealed class FallbackController(string pairName, IMonitorTarget target, PairPolicy policy, TimeProvider timeProvider,
-    Func<string, Func<Task>, Task<Exception?>> tryAsync)
+    Func<string, Func<Task>, Task<Exception?>> tryAsync, Func<PairAlert, Task> notifyAsync)
 {
     private readonly CheckStreak _checks = new(policy.PendingTimeout, timeProvider);
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
@@ -16,11 +17,6 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private bool _failureReported;
     private bool _hasBeenStable; // Since the failover or the last restart
     private bool _stopFailed;
-
-    public required Func<string, Task> OnFailedAsync { get; init; }
-    public required Func<string, Task> OnRecoveredAsync { get; init; }
-    public required Func<string, Task> OnStoppedAsync { get; init; }
-    public required Func<string, Task> OnStopFailedAsync { get; init; }
 
     /// <summary>
     /// False if the fallback has failed, or if Warden cannot start it at all.
@@ -105,8 +101,8 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             return;
 
         _stopFailed = true;
-        await OnStopFailedAsync($"The fallback for {pairName} could not be stopped ({error.Message}). "
-            + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it.");
+        await notifyAsync(new FallbackNotStopped($"The fallback for {pairName} could not be stopped ({error.Message}). "
+            + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it."));
     }
 
     /// <summary>
@@ -118,7 +114,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         if (_stopFailed && status == HealthStatus.Stopped)
         {
             _stopFailed = false;
-            await OnStoppedAsync($"The fallback for {pairName} is no longer running.");
+            await notifyAsync(new FallbackStopped($"The fallback for {pairName} is no longer running."));
         }
 
         // A crashed fallback may also be running, but this is not certain. For example, its container may not exist.
@@ -138,7 +134,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         }
 
         _stopFailed = false;
-        await OnStoppedAsync($"The fallback for {pairName} was running although the main service is healthy. Warden has stopped it.");
+        await notifyAsync(new FallbackStopped($"The fallback for {pairName} was running although the main service is healthy. Warden has stopped it."));
     }
 
     private async Task HandleStableAsync()
@@ -155,7 +151,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             return;
 
         _failureReported = false;
-        await OnRecoveredAsync($"The fallback for {pairName} is running again.");
+        await notifyAsync(new FallbackRecovered($"The fallback for {pairName} is running again."));
     }
 
     private async Task HandleFailureAsync(HealthStatus status)
@@ -189,7 +185,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         string nextStep = target.IsObserveOnly
             ? "Warden can only check the fallback, not start it."
             : "Warden keeps trying to start the fallback.";
-        await OnFailedAsync($"{reason} The service may be unavailable. {nextStep}");
+        await notifyAsync(new FallbackFailed($"{reason} The service may be unavailable. {nextStep}"));
     }
 
     private Task<Exception?> TryStartAsync()

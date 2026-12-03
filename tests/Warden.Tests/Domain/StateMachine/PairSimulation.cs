@@ -42,16 +42,7 @@ public abstract class PairSimulation
     protected PairStateMachine CreateNewPair(PairPolicy policy)
     {
         var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time);
-        machine.OnMainServiceCrashedAsync += Record(_crashes);
-        machine.OnMainServiceRecoveredAsync += Record(_mainRecoveries);
-        machine.OnRecoveryFailedAsync += Record(_failedRecoveries);
-        machine.OnFallbackFailedAsync += Record(_failures);
-        machine.OnFallbackRecoveredAsync += Record(_recoveries);
-        machine.OnFallbackStoppedAsync += Record(_fallbackStops);
-        machine.OnFallbackStopFailedAsync += Record(_failedFallbackStops);
-        machine.OnOperationFailedAsync += Record(_failedOperations);
-        machine.OnStateChangedAsync += Record(_stateChanges);
-        machine.OnMaintenanceChangedAsync += Record(_maintenanceChanges);
+        machine.On<PairEvent>(Record);
         return machine;
     }
 
@@ -108,6 +99,21 @@ public abstract class PairSimulation
         return seconds;
     }
 
-    private static Func<PairStateMachine, string, Task> Record(List<string> messages)
-        => (_, message) => { messages.Add(message); return Task.CompletedTask; };
+    private void Record(PairEvent pairEvent)
+    {
+        var messages = pairEvent switch
+        {
+            MainServiceCrashed => _crashes,
+            MainServiceRecovered => _mainRecoveries,
+            RecoveryFailed => _failedRecoveries,
+            FallbackFailed => _failures,
+            FallbackRecovered => _recoveries,
+            FallbackStopped => _fallbackStops,
+            FallbackNotStopped => _failedFallbackStops,
+            OperationFailed => _failedOperations,
+            StateChanged => _stateChanges,
+            MaintenanceChanged => _maintenanceChanges
+        };
+        messages.Add(pairEvent.Message);
+    }
 }

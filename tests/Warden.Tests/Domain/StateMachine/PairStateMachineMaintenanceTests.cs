@@ -1,5 +1,6 @@
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Domain.StateMachine;
 
@@ -219,11 +220,7 @@ public class PairStateMachineMaintenanceTests : PairSimulation
         var machine = await CreatePairAsync(PairState.Healthy);
         var messages = new List<(double Hour, string Message)>();
         var start = _time.GetUtcNow();
-        machine.OnMaintenanceChangedAsync += (_, message) =>
-        {
-            messages.Add(((_time.GetUtcNow() - start).TotalHours, message));
-            return Task.CompletedTask;
-        };
+        machine.On<MaintenanceChanged>(change => messages.Add(((_time.GetUtcNow() - start).TotalHours, change.Message)));
 
         // Act
         await machine.SetMaintenanceAsync(false); // Not active yet, so nothing happens

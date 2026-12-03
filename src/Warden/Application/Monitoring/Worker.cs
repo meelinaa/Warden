@@ -114,27 +114,39 @@ public class Worker(ILogger<Worker> logger, IOptions<MonitorSettings> options, I
     {
         var stateMachine = new PairStateMachine(pair.Name, main, fallback, pair.ToPolicy(), _timeProvider);
 
-        stateMachine.OnMainServiceCrashedAsync += (_, message) => alerts.SendAsync("MAIN SERVICE CRASHED", message);
-        stateMachine.OnMainServiceRecoveredAsync += (_, message) => alerts.SendAsync("SERVICE RECOVERED", message);
-        stateMachine.OnRecoveryFailedAsync += (_, message) => alerts.SendAsync("RECOVERY FAILED", message);
-        stateMachine.OnFallbackFailedAsync += (_, message) => alerts.SendAsync("FALLBACK FAILED", message);
-        stateMachine.OnFallbackRecoveredAsync += (_, message) => alerts.SendAsync("FALLBACK RECOVERED", message);
-        stateMachine.OnFallbackStoppedAsync += (_, message) => alerts.SendAsync("FALLBACK STOPPED", message);
-        stateMachine.OnFallbackStopFailedAsync += (_, message) => alerts.SendAsync("FALLBACK NOT STOPPED", message);
-        stateMachine.OnMaintenanceChangedAsync += (_, message) => alerts.SendAsync("MAINTENANCE", message);
-
-        stateMachine.OnOperationFailedAsync += (sender, message) =>
-        {
-            _logger.LogWarning("Operation failed in pair '{PairName}': {Message}", sender.Name, message);
-            return Task.CompletedTask;
-        };
-
-        stateMachine.OnStateChangedAsync += (sender, message) =>
-        {
-            _logger.LogInformation("Pair '{PairName}': {Message}", sender.Name, message);
-            return Task.CompletedTask;
-        };
-
+        stateMachine.OnEventAsync += pairEvent => HandleEventAsync(pair.Name, pairEvent, alerts);
         return stateMachine;
     }
+
+    /// <summary>
+    /// Writes the event to the log or informs the admin. This switch and the next one need no default,
+    /// so the compiler warns if a new kind of event is missing.
+    /// </summary>
+    private Task HandleEventAsync(string pairName, PairEvent pairEvent, PairAlerts alerts)
+    {
+        return pairEvent switch
+        {
+            StateChanged => Run(() => _logger.LogInformation("Pair '{PairName}': {Message}", pairName, pairEvent.Message)),
+            OperationFailed => Run(() => _logger.LogWarning("Operation failed in pair '{PairName}': {Message}", pairName, pairEvent.Message)),
+            PairAlert alert => alerts.SendAsync(GetSubject(alert), alert.Message)
+        };
+
+        static Task Run(Action action)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+    }
+
+    private static string GetSubject(PairAlert alert) => alert switch
+    {
+        MainServiceCrashed => "MAIN SERVICE CRASHED",
+        MainServiceRecovered => "SERVICE RECOVERED",
+        RecoveryFailed => "RECOVERY FAILED",
+        FallbackFailed => "FALLBACK FAILED",
+        FallbackRecovered => "FALLBACK RECOVERED",
+        FallbackStopped => "FALLBACK STOPPED",
+        FallbackNotStopped => "FALLBACK NOT STOPPED",
+        MaintenanceChanged => "MAINTENANCE"
+    };
 }

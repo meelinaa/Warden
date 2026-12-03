@@ -1,6 +1,7 @@
 using Moq;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
+using Warden.Tests.TestDoubles;
 
 namespace Warden.Tests.Domain.StateMachine;
 
@@ -87,7 +88,7 @@ public class PairStateMachineTests
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
 
         var crashEventFired = false;
-        _sut.OnMainServiceCrashedAsync += (sender, msg) => { crashEventFired = true; return Task.CompletedTask; };
+        _sut.On<MainServiceCrashed>(_ => { crashEventFired = true; });
 
         // Act
         await _sut.TickAsync(CancellationToken.None);
@@ -112,7 +113,7 @@ public class PairStateMachineTests
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
 
         var recoverEventFired = false;
-        _sut.OnMainServiceRecoveredAsync += (sender, msg) => { recoverEventFired = true; return Task.CompletedTask; };
+        _sut.On<MainServiceRecovered>(_ => { recoverEventFired = true; });
 
         // Act 1: First tick, should go to Recovering
         await _sut.TickAsync(CancellationToken.None);
@@ -153,7 +154,7 @@ public class PairStateMachineTests
         var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 1);
         await sut.FireAsync(PairTrigger.Initialized);
         var alerts = 0;
-        sut.OnMainServiceCrashedAsync += (_, _) => { alerts++; return Task.CompletedTask; };
+        sut.On<MainServiceCrashed>(_ => { alerts++; });
 
         // Act
         await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed);
@@ -174,7 +175,7 @@ public class PairStateMachineTests
         await sut.FireAsync(PairTrigger.Initialized);
         _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Running);
         var alerts = 0;
-        sut.OnMainServiceCrashedAsync += (_, _) => { alerts++; return Task.CompletedTask; };
+        sut.On<MainServiceCrashed>(_ => { alerts++; });
 
         // Act
         await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Stopped, HealthStatus.Crashed);
@@ -197,7 +198,7 @@ public class PairStateMachineTests
         var sut = CreateMachine(failureThreshold: 3, recoveryThreshold: 1);
         await sut.FireAsync(PairTrigger.Initialized);
         var recoveries = 0;
-        sut.OnMainServiceRecoveredAsync += (_, _) => { recoveries++; return Task.CompletedTask; };
+        sut.On<MainServiceRecovered>(_ => { recoveries++; });
 
         // Act
         await TickAsync(sut, HealthStatus.Crashed, HealthStatus.Crashed, HealthStatus.Running);
@@ -260,7 +261,7 @@ public class PairStateMachineTests
         await _sut.FireAsync(PairTrigger.Initialized);
         _fallbackTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("access denied"));
         var messages = new List<string>();
-        _sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+        _sut.On<OperationFailed>(failure => messages.Add(failure.Message));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed, HealthStatus.Running, HealthStatus.Running);
@@ -301,7 +302,7 @@ public class PairStateMachineTests
         await sut.FireAsync(PairTrigger.Initialized);
         _mainTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("no such container"));
         var messages = new List<string>();
-        sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+        sut.On<OperationFailed>(failure => messages.Add(failure.Message));
 
         // Act
         await sut.TickAsync(CancellationToken.None);
@@ -325,7 +326,7 @@ public class PairStateMachineTests
         await _sut.FireAsync(PairTrigger.Initialized);
         _fallbackTargetMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("daemon offline"));
         var messages = new List<string>();
-        _sut.OnOperationFailedAsync += (_, message) => { messages.Add(message); return Task.CompletedTask; };
+        _sut.On<OperationFailed>(failure => messages.Add(failure.Message));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed);
@@ -346,7 +347,7 @@ public class PairStateMachineTests
         var steps = new List<string>();
         _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("stop main")).Returns(Task.CompletedTask);
         _fallbackTargetMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("start fallback")).Returns(Task.CompletedTask);
-        _sut.OnMainServiceCrashedAsync += (_, _) => { steps.Add("notify"); return Task.CompletedTask; };
+        _sut.On<MainServiceCrashed>(_ => steps.Add("notify"));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed);
@@ -363,7 +364,7 @@ public class PairStateMachineTests
         await _sut.FireAsync(PairTrigger.Initialized);
         var steps = new List<string>();
         _fallbackTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Callback(() => steps.Add("stop fallback")).Returns(Task.CompletedTask);
-        _sut.OnMainServiceRecoveredAsync += (_, _) => { steps.Add("notify"); return Task.CompletedTask; };
+        _sut.On<MainServiceRecovered>(_ => steps.Add("notify"));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed, HealthStatus.Running, HealthStatus.Running);
@@ -380,9 +381,9 @@ public class PairStateMachineTests
         await _sut.FireAsync(PairTrigger.Initialized);
         var otherHandlerCalled = false;
         var failedOperations = new List<string>();
-        _sut.OnMainServiceCrashedAsync += (_, _) => throw new InvalidOperationException("handler bug");
-        _sut.OnMainServiceCrashedAsync += (_, _) => { otherHandlerCalled = true; return Task.CompletedTask; };
-        _sut.OnOperationFailedAsync += (_, message) => { failedOperations.Add(message); return Task.CompletedTask; };
+        _sut.On<MainServiceCrashed>(Task (_) => throw new InvalidOperationException("handler bug"));
+        _sut.On<MainServiceCrashed>(_ => { otherHandlerCalled = true; });
+        _sut.On<OperationFailed>(failure => failedOperations.Add(failure.Message));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed);
@@ -402,7 +403,7 @@ public class PairStateMachineTests
         // Arrange
         await _sut.FireAsync(PairTrigger.Initialized);
         _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("stop failed"));
-        _sut.OnOperationFailedAsync += (_, _) => throw new InvalidOperationException("handler bug");
+        _sut.On<OperationFailed>(Task (_) => throw new InvalidOperationException("handler bug"));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed);
@@ -418,8 +419,8 @@ public class PairStateMachineTests
         // Arrange
         await _sut.FireAsync(PairTrigger.Initialized);
         var finished = new List<string>();
-        _sut.OnMainServiceCrashedAsync += async (_, _) => { await Task.Delay(50); finished.Add("slow handler"); };
-        _sut.OnMainServiceCrashedAsync += (_, _) => { finished.Add("fast handler"); return Task.CompletedTask; };
+        _sut.On<MainServiceCrashed>(async _ => { await Task.Delay(50); finished.Add("slow handler"); });
+        _sut.On<MainServiceCrashed>(_ => finished.Add("fast handler"));
 
         // Act
         await TickAsync(_sut, HealthStatus.Crashed);
@@ -457,7 +458,7 @@ public class PairStateMachineTests
         _mainTargetMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new Exception("Docker timeout"));
 
         var errorEventFired = false;
-        _sut.OnOperationFailedAsync += (sender, msg) => { errorEventFired = true; return Task.CompletedTask; };
+        _sut.On<OperationFailed>(_ => { errorEventFired = true; });
 
         // Act
         await _sut.TickAsync(CancellationToken.None);
