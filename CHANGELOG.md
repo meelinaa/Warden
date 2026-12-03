@@ -13,7 +13,7 @@ This file lists the important changes for everyone who uses Warden. The format f
 - **Protection against a flood of emails:** If an alert is repeated often, Warden sends the further ones together in one email.
 - **No lost alerts:** If the mail server is down, Warden keeps trying for 24 hours, even if it is restarted in the meantime.
 - **History:** Warden saves every change of a pair's state with its time and reason. The API returns it with `/api/v1/pairs/{name}/history`, also after a restart.
-- **Restart during an outage:** Warden continues an outage or a maintenance after a restart and does not repeat its alerts. Before, it began from the start and sent "MAIN SERVICE CRASHED" again. After a break of more than one hour, it still begins from the start.
+- **Restart during an outage:** Warden continues an outage or a maintenance after a restart and does not repeat its alerts. If the main service still fails, it repeats the failover, because a restart of the server may have started both services. Before, it began from the start: It sent "MAIN SERVICE CRASHED" again, or "SERVICE RECOVERED" was missing. After a break of more than one hour, it still begins from the start.
 - **Check of the mail server:** When Warden starts and then once a day, it connects and logs in without sending an email. `/health` shows why this fails.
 - **Log files**, also if Warden runs as a Windows service. They show every change of a pair's state.
 - **More health checks:** `/health` and `/health/ready` show whether all pairs are monitored, and `/health/live` shows whether Warden answers. The API also shows since when a pair has been in its state and when it was last checked.

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Warden.Application.Configuration;
@@ -82,7 +83,7 @@ public abstract class MonitoringTests : IDisposable
     protected PairRunnerFactory CreateFactory(TimeProvider? time = null, IEmailNotifier? emailNotifier = null)
     {
         History = new PairHistory(_historyStore);
-        Checkpoints = new Checkpoints(_checkpointStore, time ?? TimeProvider.System);
+        Checkpoints = new Checkpoints(_checkpointStore, NullLogger<Checkpoints>.Instance, time ?? TimeProvider.System);
         return new PairRunnerFactory(Options.Create(_settings), _targetFactoryMock.Object, _pairManager,
             emailNotifier ?? _emailNotifierMock.Object, _maintenanceMode, History, Checkpoints, _logger, time ?? TimeProvider.System);
     }

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Warden.Application.Storage;
 using Warden.Domain.StateMachine;
 using Warden.Tests.TestDoubles;
@@ -21,7 +22,7 @@ public class StorageWriterTests
     public StorageWriterTests()
     {
         _history = new PairHistory(_historyStore);
-        _checkpoints = new Checkpoints(_checkpointStore, _time);
+        _checkpoints = new Checkpoints(_checkpointStore, NullLogger<Checkpoints>.Instance, _time);
         _sut = new StorageWriter(_history, _checkpoints, _logger, _time);
     }
 
@@ -30,7 +31,7 @@ public class StorageWriterTests
     /// <summary>
     /// Lets the time pass until the condition is met.
     /// </summary>
-    private Task SaveUntilAsync(Func<bool> condition) => Wait.UntilAsync(() =>
+    private Task WaitUntilAsync(Func<bool> condition) => Wait.UntilAsync(() =>
     {
         _time.Advance(TimeSpan.FromSeconds(1));
         return condition();
@@ -54,29 +55,65 @@ public class StorageWriterTests
         await StopAsync();
     }
 
-    // [E]RROR: A damaged file must not prevent the monitoring. The other file is still loaded.
+    // [E]RROR: A file that cannot be read must not prevent the monitoring. The other file is still loaded.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StartAsync_LogsErrors_AndStartsAnyway(bool isHistoryDamaged)
+    public async Task StartAsync_LogsErrors_AndStartsAnyway(bool isHistoryLocked)
     {
         // Arrange
         _historyStore.Entries.Add(Entry);
-        _historyStore.Error = isHistoryDamaged ? new IOException("history damaged") : null;
+        _historyStore.Error = isHistoryLocked ? new IOException("history locked") : null;
         _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["Shop"] = new(Checkpoint, []) });
-        _checkpointStore.Error = isHistoryDamaged ? null : new IOException("state damaged");
+        _checkpointStore.Error = isHistoryLocked ? null : new IOException("state locked");
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        var start = _sut.StartAsync(CancellationToken.None);
+        await WaitUntilAsync(() => start.IsCompleted);
+        await start;
 
         // Assert
         var entry = Assert.Single(_logger.Entries);
-        Assert.Equal((LogLevel.Error, isHistoryDamaged
-            ? "The history cannot be read (history damaged). New changes are still saved."
-            : "The last state cannot be read (state damaged). Warden begins from the start, so it may repeat some alerts."), (entry.Level, entry.Message));
-        Assert.Equal(isHistoryDamaged ? 0 : 1, _history.GetNewest("Shop").Count);
-        Assert.Equal(isHistoryDamaged ? Checkpoint : null, _checkpoints.GetLast("Shop"));
+        Assert.Equal((LogLevel.Error, isHistoryLocked
+            ? "The history cannot be read (history locked). New changes are still saved."
+            : "The last state cannot be read (state locked). Warden begins from the start, so it may repeat some alerts. "
+                + "Emails that have not been sent yet are lost."), (entry.Level, entry.Message));
+        Assert.Equal(isHistoryLocked ? 0 : 1, _history.GetNewest("Shop").Count);
+        Assert.Equal(isHistoryLocked ? Checkpoint : null, _checkpoints.GetLast("Shop"));
         Assert.False(_sut.ExecuteTask!.IsCompleted);
+        await StopAsync();
+    }
+
+    // [B]OUNDARY: Another program can block a file for a moment. Warden tries to load it up to five times, once per second.
+    // Otherwise, it would replace the file soon, and its emails would be lost.
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public async Task StartAsync_WaitsForBlockedFile(int failedAttempts, bool isLoaded)
+    {
+        // Arrange
+        _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["Shop"] = new(Checkpoint, []) });
+        _checkpointStore.Error = new IOException("file in use");
+        var attempts = 0;
+        _checkpointStore.OnLoad = () =>
+        {
+            if (++attempts > failedAttempts)
+                _checkpointStore.Error = null;
+        };
+
+        // Act
+        var start = _sut.StartAsync(CancellationToken.None);
+        for (var pause = 1; pause <= 4; pause++)
+        {
+            await Wait.UntilAsync(() => _time.Waits == pause);
+            Assert.Equal((pause, false), (attempts, start.IsCompleted));
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal((5, isLoaded ? Checkpoint : null, isLoaded ? 0 : 1), (attempts, _checkpoints.GetLast("Shop"), _logger.Entries.Count));
         await StopAsync();
     }
 
@@ -124,6 +161,39 @@ public class StorageWriterTests
         Assert.Empty(_logger.Entries);
     }
 
+    // [B]OUNDARY: There is no later attempt, so the last save is also tried up to five times
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public async Task StopAsync_RepeatsLastSave_WhenAFileIsBlocked(int failedAttempts, bool isSaved)
+    {
+        // Arrange
+        await _sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => _time.Waits == 1); // The timer is running
+        _historyStore.Error = new IOException("file in use");
+        var attempts = 0;
+        _historyStore.OnSave = () =>
+        {
+            if (++attempts > failedAttempts)
+                _historyStore.Error = null;
+        };
+        _history.Add(Entry);
+
+        // Act
+        var stop = _sut.StopAsync(CancellationToken.None);
+        for (var pause = 1; pause <= 4; pause++)
+        {
+            await Wait.UntilAsync(() => _time.Waits == 1 + pause);
+            Assert.Equal((pause, false), (attempts, stop.IsCompleted));
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal((5, isSaved ? 1 : 0), (attempts, _historyStore.Entries.Count));
+    }
+
     // [E]RROR: A full disk is only logged once and when it works again. Afterwards, nothing is missing.
     [Fact]
     public async Task ExecuteAsync_LogsProblemOnce_AndKeepsTrying()
@@ -137,16 +207,16 @@ public class StorageWriterTests
         // Act
         _history.Add(Entry);
         _checkpoints.Update("Shop", Checkpoint);
-        await SaveUntilAsync(() => Volatile.Read(ref attempts) >= 3);
+        await WaitUntilAsync(() => Volatile.Read(ref attempts) >= 3);
         _historyStore.Error = null;
-        await SaveUntilAsync(() => _logger.Entries.Count >= 2);
+        await WaitUntilAsync(() => _logger.Entries.Count >= 2);
         await StopAsync();
 
         // Assert
         Assert.Equal(
             [
                 (LogLevel.Error, "The history or the current state cannot be saved (disk full). Warden keeps trying and still monitors all pairs. "
-                    + "Until this works again, it may repeat some alerts after a restart."),
+                    + "If it is restarted before this works again, it may repeat some alerts, and emails that have not been sent yet may be lost."),
                 (LogLevel.Information, "The history and the current state can be saved again.")
             ],
             _logger.Entries.Select(entry => (entry.Level, entry.Message)));
@@ -167,8 +237,10 @@ public class StorageWriterTests
         // Act
         _history.Add(Entry);
         _checkpoints.Update("Shop", Checkpoint);
-        await SaveUntilAsync(() => _logger.Entries.Count == 1);
-        await StopAsync();
+        await WaitUntilAsync(() => _logger.Entries.Count == 1);
+        var stop = StopAsync();
+        await WaitUntilAsync(() => stop.IsCompleted);
+        await stop;
 
         // Assert
         Assert.Equal(isHistoryDamaged ? (0, 1) : (1, 0), (_historyStore.Entries.Count, _checkpointStore.Saves));

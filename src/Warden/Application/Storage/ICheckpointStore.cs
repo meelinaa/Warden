@@ -14,4 +14,9 @@ public interface ICheckpointStore
     /// Replaces the saved state. If this fails, the old one is kept.
     /// </summary>
     Task SaveAsync(SavedState state);
+
+    /// <summary>
+    /// Deletes the saved state if there is one.
+    /// </summary>
+    Task DeleteAsync();
 }

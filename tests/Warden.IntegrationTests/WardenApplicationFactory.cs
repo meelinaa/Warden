@@ -39,7 +39,7 @@ public class WardenApplicationFactory : WebApplicationFactory<Program>
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Clear());
             services.AddSingleton(new EmailStatus(new FakeEmailNotifier()));
             services.AddSingleton<IHistoryStore>(provider => ActivatorUtilities.CreateInstance<HistoryFile>(provider, Path.Combine(folder, "history.jsonl")));
-            services.AddSingleton<ICheckpointStore>(new CheckpointFile(Path.Combine(folder, "checkpoint.json")));
+            services.AddSingleton<ICheckpointStore>(provider => ActivatorUtilities.CreateInstance<CheckpointFile>(provider, Path.Combine(folder, "checkpoint.json")));
         });
     }
 

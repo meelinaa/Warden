@@ -81,6 +81,49 @@ public class PairStateMachineShutdownTests : PairSimulation
         Assert.Equal(PairState.Recovering, machine.CurrentState);
     }
 
+    // [B]OUNDARY: Warden has started main in an earlier outage. In the next one, main cannot be stopped but works again on its own.
+    // It is not Warden that has brought it back this time, so it must not be stopped.
+    [Fact]
+    public async Task ShutDownAsync_StopsNothing_WhenMainWasOnlyStartedInAnEarlierOutage()
+    {
+        // Arrange
+        var machine = await CreateRecoveringPairAsync();
+        await TickUntilAsync(machine, PairState.Healthy);
+        _main.StopError = new Exception("access denied");
+        await FailOverAsync(machine);
+        _main.Status = HealthStatus.Running;
+        await TickUntilAsync(machine, PairState.Recovering);
+        await TickAsync(machine);
+        var stops = _main.Stops;
+
+        // Act
+        await machine.ShutDownAsync();
+
+        // Assert
+        Assert.Equal((stops, PairState.Recovering), (_main.Stops, machine.CurrentState));
+        Assert.Equal("The main service is running again, although Warden has not started it.", _stateChanges.Last().Reason);
+    }
+
+    // [C]ROSS-CHECK: If main cannot be stopped after a failed recovery, it still counts as started by Warden
+    [Fact]
+    public async Task ShutDownAsync_TriesToStopMain_WhenItCouldNotBeStoppedBefore()
+    {
+        // Arrange
+        var machine = await CreateRecoveringPairAsync();
+        (_main.Status, _main.StopError) = (HealthStatus.Crashed, new Exception("access denied"));
+        await TickUntilAsync(machine, PairState.FallbackActive);
+        (_main.Status, _main.StopError) = (HealthStatus.Running, null);
+        await TickUntilAsync(machine, PairState.Recovering);
+        await TickAsync(machine);
+
+        // Act
+        await machine.ShutDownAsync();
+
+        // Assert
+        Assert.Equal((HealthStatus.Stopped, HealthStatus.Running), (_main.Status, _fallback.Status));
+        Assert.Contains(_stateChanges, change => change.Reason == "The main service is running, because Warden had already started it before.");
+    }
+
     // [E]RROR: If the fallback is not running, stopping the main service could leave nothing running
     [Theory]
     [InlineData(HealthStatus.Stopped)]

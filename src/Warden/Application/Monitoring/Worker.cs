@@ -22,7 +22,10 @@ public class Worker(IOptions<MonitorSettings> options, PairRunnerFactory runnerF
         if (pairs.Count == 0)
             logger.LogWarning("No pairs are configured, so nothing is monitored. Check MonitorPairs in the configuration.");
 
-        await Task.WhenAll(pairs.Select(pair => MonitorPairAsync(pair, stoppingToken)));
+        runnerFactory.SendEmailsOfRemovedPairs();
+
+        // Some operations block their thread, for example starting a Windows service. Because of Task.Run, this does not delay the other pairs.
+        await Task.WhenAll(pairs.Select(pair => Task.Run(() => MonitorPairAsync(pair, stoppingToken))));
     }
 
     /// <summary>

@@ -118,6 +118,7 @@ public sealed class RestartTests : IDisposable
         Assert.Equal(["Degraded -> FallbackActive", "Startup -> Degraded"], history);
         Assert.Equal(["MAIN SERVICE CRASHED"], _emails.Subjects);
         Assert.Equal(3, File.ReadAllLines(Path.Combine(_folder, "history.jsonl")).Length);
+        Assert.Equal("{", File.ReadAllText(Path.Combine(_folder, "checkpoint.damaged.json"))); // It may contain unsent emails.
         Assert.Contains("\"state\":\"FallbackActive\"", File.ReadAllText(Path.Combine(_folder, "checkpoint.json")));
     }
 

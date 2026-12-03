@@ -127,8 +127,8 @@ public class PairRunnerTests : MonitoringTests
         await machine.TickAsync(CancellationToken.None);
 
         // Assert
-        Assert.Contains(_logger.Entries, e => (e.Level, e.Message) == (LogLevel.Information,
-            "Pair 'TestPair': The state has changed from Healthy to Degraded. The main service failed 1 check (status: Crashed)."));
+        Assert.Contains(_logger.Entries, e => e.Level == LogLevel.Information
+            && e.Message == "Pair 'TestPair': The state has changed from Healthy to Degraded. The main service failed 1 check (status: Crashed).");
         Assert.Empty(_emailNotifierMock.Invocations);
     }
 
@@ -487,23 +487,25 @@ public class PairRunnerTests : MonitoringTests
     }
 
     // [E]RROR: Warden can crash at any time, so the state is saved after each check, and not only when Warden is stopped
+    // or when there is a new email. For example, there is no email when Warden starts the main service again.
     [Fact]
     public async Task RunAsync_SavesStateAfterEachCheck()
     {
         // Arrange
         var main = new FakeMonitorTarget(HealthStatus.Crashed);
         UseTargets(main, new FakeMonitorTarget(HealthStatus.Stopped));
-        _pair.AutomaticRecovery = false;
-        var checksAfterFailover = 0;
-        main.OnCheck = () => checksAfterFailover += IsIn(PairState.FallbackActive) ? 1 : 0;
+        _pair.RecoveryThreshold = 1000; // The recovery takes long enough
+        var checksDuringRecovery = 0;
+        main.OnCheck = () => checksDuringRecovery += IsIn(PairState.Recovering) ? 1 : 0;
 
-        // Act: When the next check begins, the one with the failover has ended. Warden is still running.
+        // Act: When the next check begins, the one that has started the recovery has ended. Warden is still running.
         _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
-        await CheckUntilAsync(_time, () => checksAfterFailover > 0);
+        await CheckUntilAsync(_time, () => checksDuringRecovery > 0);
         await SaveAsync();
 
         // Assert
-        Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt), _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
+        Assert.Equal(new PairCheckpoint(PairState.Recovering, Snapshot!.StateChangedAt) { Targets = "None, None", IsMainStartedByWarden = true },
+            _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
     }
 
     // [R]IGHT: An outage goes on after a restart. The admin is only informed at its beginning and its end.
@@ -536,6 +538,8 @@ public class PairRunnerTests : MonitoringTests
         Assert.Equal((HealthStatus.Running, HealthStatus.Stopped), (main.Status, fallback.Status));
         Assert.Equal(2, _logger.Entries.Count(e => (e.Level, e.Message)
             == (LogLevel.Information, $"Pair 'TestPair' is still in the state FallbackActive after the restart (since {outageBeganAt:u}).")));
+        Assert.Single(_logger.Entries, e => (e.Level, e.Message)
+            == (LogLevel.Information, "Pair 'TestPair': After the restart, the main service failed 3 checks in a row (status: Stopped). Warden has repeated the failover."));
     }
 
     // [B]OUNDARY: After more than an hour, Warden does not know what has happened. It begins from the start and reports the outage again.
@@ -621,14 +625,107 @@ public class PairRunnerTests : MonitoringTests
         Assert.Equal(["MAIN SERVICE CRASHED"], _subjects);
     }
 
-    // [E]RROR: Warden can crash again right after its restart, before the first check has ended. Nothing must be lost then.
+    // [C]ROSS-CHECK: Warden can crash right after it has sent an email. At this moment, the saved state must already match
+    // what the admin knows now. If the email has not been saved as sent yet, it is only sent again.
     [Fact]
-    public async Task RunAsync_KeepsStateAndEmails_AfterASecondCrash()
+    public async Task RunAsync_SavesStateAndEmail_BeforeSending()
+    {
+        // Arrange: Remember what is saved whenever an email is sent
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        var fallback = new FakeMonitorTarget(HealthStatus.Stopped) { StartError = new Exception("port in use") };
+        UseTargets(main, fallback);
+        (_pair.FailureThreshold, _pair.RecoveryThreshold, _pair.AutomaticRecovery) = (1, 1, false);
+        var saved = new List<(string Email, PairState? State, bool IsFallbackFailureReported, bool IsEmailSaved)>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string subject, string text) =>
+            {
+                var pair = _checkpointStore.State?.Pairs["TestPair"];
+                lock (saved)
+                {
+                    saved.Add((subject, pair?.Checkpoint?.State, pair?.Checkpoint?.IsFallbackFailureReported == true,
+                        pair?.UnsentEmails.Any(email => (email.Subject, email.Text) == (subject, text)) == true));
+                    return Task.CompletedTask;
+                }
+            });
+
+        int GetSentEmails()
+        {
+            lock (saved)
+                return saved.Count;
+        }
+
+        // Act: There is no StorageWriter, so only the emails cause a save. After every alert, the check has to wait until its email
+        // has been sent. Otherwise, the state could also have been updated after the check.
+        var runner = CreateFactory(_time).Create(_pair);
+        var alerts = 0;
+        _pairManager.Get("TestPair")!.On<PairAlert>(async _ =>
+        {
+            alerts++;
+            await Wait.UntilAsync(() => GetSentEmails() == alerts);
+        });
+        _ = runner.RunAsync(_stopping.Token);
+        await CheckUntilAsync(_time, () =>
+        {
+            var emails = GetSentEmails();
+            if (emails == 2)
+                fallback.StartError = null;
+            else if (emails == 3)
+                main.Status = HealthStatus.Running;
+            return emails == 4;
+        });
+
+        // Assert
+        Assert.Equal(
+            [
+                ("MAIN SERVICE CRASHED", PairState.FallbackActive, false, true),
+                ("FALLBACK FAILED", PairState.FallbackActive, true, true),
+                ("FALLBACK RECOVERED", PairState.FallbackActive, false, true),
+                ("SERVICE RECOVERED", PairState.Healthy, false, true)
+            ],
+            saved);
+    }
+
+    // [E]RROR: A program blocks the file with the old outage. The admin learns that this outage is over, and Warden is stopped.
+    // If the service has failed again in the meantime, the old state must not hide this.
+    [Fact]
+    public async Task RunAsync_ReportsNewOutage_WhenOldStateCouldNotBeReplaced()
+    {
+        // Arrange: An outage has been saved
+        var main = new FakeMonitorTarget(HealthStatus.Crashed);
+        UseTargets(main, new FakeMonitorTarget(HealthStatus.Stopped));
+        (_pair.FailureThreshold, _pair.RecoveryThreshold, _pair.AutomaticRecovery) = (1, 1, false);
+        await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive) && !_subjects.IsEmpty);
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        Assert.Equal(PairState.FallbackActive, _checkpointStore.State?.Pairs["TestPair"].Checkpoint?.State);
+
+        // Act
+        _checkpointStore.Error = new IOException("file in use");
+        main.Status = HealthStatus.Running;
+        await RunUntilAsync(factory, () => _subjects.Count >= 2);
+        await Assert.ThrowsAsync<IOException>(SaveAsync); // The last attempt
+        _checkpointStore.Error = null;
+        main.Status = HealthStatus.Crashed;
+
+        factory = CreateFactory(_time);
+        await Checkpoints!.LoadAsync(CancellationToken.None);
+        await RunUntilAsync(factory, () => _subjects.Count >= 3);
+
+        // Assert
+        Assert.Equal(["MAIN SERVICE CRASHED", "SERVICE RECOVERED", "MAIN SERVICE CRASHED"], _subjects);
+    }
+
+    // [E]RROR: Warden can crash again right after its restart, before the first check has ended. Nothing must be lost then.
+    // Without an email, nothing else would save the state.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_KeepsStateAndEmails_AfterASecondCrash(bool hasEmail)
     {
         // Arrange: The first check never ends, and the mail server does not answer
-        var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.Start - TimeSpan.FromHours(3)) { IsRecoveryFailureReported = true };
-        var email = new UnsentEmail("RECOVERY FAILED", "text", _time.Start - TimeSpan.FromMinutes(9));
-        _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["TestPair"] = new(checkpoint, [email]) });
+        var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.Start - TimeSpan.FromHours(3)) { Targets = "None, None", IsRecoveryFailureReported = true };
+        UnsentEmail[] emails = hasEmail ? [new("RECOVERY FAILED", "text", _time.Start - TimeSpan.FromMinutes(9))] : [];
+        _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["TestPair"] = new(checkpoint, emails) });
         _emailNotifierMock.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).Returns(new TaskCompletionSource().Task);
         var mainMock = new Mock<IMonitorTarget>();
         mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).Returns(new TaskCompletionSource<HealthStatus>().Task);
@@ -636,13 +733,13 @@ public class PairRunnerTests : MonitoringTests
         var factory = await CreateFactoryAfterRestartAsync(_time);
 
         // Act
-        _ = factory.Create(_pair).RunAsync(_stopping.Token);
         _time.Advance(TimeSpan.FromSeconds(1));
+        _ = factory.Create(_pair).RunAsync(_stopping.Token);
         await SaveAsync();
 
         // Assert
-        Assert.Equal(_time.GetUtcNow(), _checkpointStore.State.SavedAt);
-        Assert.Equal((checkpoint, email), (_checkpointStore.State.Pairs["TestPair"].Checkpoint, Assert.Single(_checkpointStore.State.Pairs["TestPair"].UnsentEmails)));
+        Assert.Equal((_time.GetUtcNow(), checkpoint), (_checkpointStore.State.SavedAt, _checkpointStore.State.Pairs["TestPair"].Checkpoint));
+        Assert.Equal(emails, _checkpointStore.State.Pairs["TestPair"].UnsentEmails);
     }
 
     // [R]IGHT: When Warden is stopped, the recovery is cancelled. The saved state shows this as well.
@@ -658,7 +755,8 @@ public class PairRunnerTests : MonitoringTests
         await SaveAsync();
 
         // Assert
-        Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt), _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
+        Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt) { Targets = "None, None" },
+            _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
         Assert.Equal("Warden is being stopped, so it ends the recovery.", _historyStore.Entries.Last().Reason);
     }
 

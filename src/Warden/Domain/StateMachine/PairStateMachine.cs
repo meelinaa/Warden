@@ -10,17 +10,18 @@ namespace Warden.Domain.StateMachine;
 /// </summary>
 public class PairStateMachine
 {
-    private static readonly TimeSpan MaintenanceReminderInterval = TimeSpan.FromHours(24);
-
     private readonly StateMachine<PairState, PairTrigger> _machine;
     private readonly IMonitorTarget _mainTarget;
     private readonly IMonitorTarget _fallbackTarget;
+    private readonly string _targets;
     private readonly PairPolicy _policy;
     private readonly TimeProvider _timeProvider;
     private readonly CheckStreak _mainChecks;
+    private readonly MaintenanceReminder _maintenanceReminder;
     private FallbackController _fallback;
     private RecoverySchedule _recoverySchedule;
-    private bool _recoveryStartedByWarden;
+    private bool _mustRepeatFailover; // After a restart of Warden, until the next switch to the fallback
+    private bool _isMainStartedByWarden;
     private bool _recoveryFailureReported;
     private Exception? _mainStartError;
     private HealthStatus? _mainHealth;
@@ -28,7 +29,6 @@ public class PairStateMachine
     private DateTimeOffset? _lastCheckedAt;
     private DateTimeOffset _stateChangedAt;
     private string _reason = "";
-    private TimeSpan _nextMaintenanceReminder;
     private PairSnapshot _snapshot;
 
     public string Name { get; }
@@ -48,6 +48,9 @@ public class PairStateMachine
     /// </summary>
     public PairCheckpoint Checkpoint => new(_machine.State, _stateChangedAt)
     {
+        Targets = _targets,
+        MaintenanceReportedAt = _machine.State == PairState.Maintenance ? _maintenanceReminder.LastReportAt : null,
+        IsMainStartedByWarden = _isMainStartedByWarden,
         IsRecoveryFailureReported = _recoveryFailureReported,
         IsFallbackFailureReported = _fallback.IsFailureReported,
         IsFallbackStopFailureReported = _fallback.IsStopFailureReported
@@ -72,8 +75,9 @@ public class PairStateMachine
     /// <param name="policy">Defines when the pair switches. Without it, the default values apply.</param>
     /// <param name="timeProvider">Clock for time limits and pauses. Only tests need to replace it.</param>
     /// <param name="checkpoint">What was saved before a restart of Warden. Without it, the pair begins from the start.</param>
+    /// <param name="targets">Identifies both targets, so it is noticed if one of them was replaced since the checkpoint.</param>
     public PairStateMachine(string name, IMonitorTarget mainTarget, IMonitorTarget fallbackTarget,
-        PairPolicy? policy = null, TimeProvider? timeProvider = null, PairCheckpoint? checkpoint = null)
+        PairPolicy? policy = null, TimeProvider? timeProvider = null, PairCheckpoint? checkpoint = null, string targets = "")
     {
         _policy = policy ?? PairPolicy.Default;
         ArgumentOutOfRangeException.ThrowIfLessThan(_policy.FailureThreshold, 1);
@@ -84,9 +88,11 @@ public class PairStateMachine
         Name = name;
         _mainTarget = mainTarget;
         _fallbackTarget = fallbackTarget;
+        _targets = targets;
 
         _timeProvider = timeProvider ?? TimeProvider.System;
         _mainChecks = new CheckStreak(_policy.PendingTimeout, _timeProvider);
+        _maintenanceReminder = new MaintenanceReminder(_timeProvider);
         ForgetOutages();
 
         // Without a fallback, nothing can replace the main service.
@@ -133,7 +139,7 @@ public class PairStateMachine
         _machine.Configure(outageState)
             .OnEntryFromAsync(PairTrigger.DegradedThresholdReached, FailOverAsync)
             .OnEntryFromAsync(PairTrigger.HealthCheckFailed, AbortRecoveryAsync)
-            .OnEntryFromAsync(PairTrigger.RecoveryCancelled, () => TryAsync("stop main target", () => _mainTarget.StopAsync()))
+            .OnEntryFromAsync(PairTrigger.RecoveryCancelled, StopMainAsync)
             // Either Warden has started the main service again, or it is running without Warden's help.
             .Permit(PairTrigger.RecoveryStarted, PairState.Recovering)
             .Permit(PairTrigger.HealthCheckOk, PairState.Recovering)
@@ -145,7 +151,7 @@ public class PairStateMachine
             .OnEntry(transition =>
             {
                 _mainChecks.Reset(); // Only checks made in this state count towards the recovery.
-                _recoveryStartedByWarden = transition.Trigger == PairTrigger.RecoveryStarted;
+                _isMainStartedByWarden |= transition.Trigger == PairTrigger.RecoveryStarted;
             })
             // If it remains stable for enough checks in a row, go back to Healthy.
             .Permit(PairTrigger.RecoveryConfirmed, PairState.Healthy)
@@ -198,6 +204,7 @@ public class PairStateMachine
             await FireAsync(PairTrigger.Initialized, "The main service is running.");
 
         PairState previousState = _machine.State;
+        int previousOperations = OperationCount;
         switch (mainResult)
         {
             case CheckResult.Success:
@@ -212,7 +219,7 @@ public class PairStateMachine
         UpdateSnapshot();
 
         // After a switch, the status of the fallback is out of date.
-        if (_machine.State != previousState)
+        if (_machine.State != previousState || OperationCount != previousOperations)
             return;
 
         switch (previousState)
@@ -264,6 +271,10 @@ public class PairStateMachine
     /// </summary>
     private void Restore(PairCheckpoint checkpoint)
     {
+        // If a service has been replaced by another one, only the state still applies.
+        if (checkpoint.Targets != _targets)
+            checkpoint = new PairCheckpoint(checkpoint.State, checkpoint.StateChangedAt) { MaintenanceReportedAt = checkpoint.MaintenanceReportedAt };
+
         _recoveryFailureReported = checkpoint.IsRecoveryFailureReported;
         _fallback.IsFailureReported = checkpoint.IsFallbackFailureReported;
         _fallback.IsStopFailureReported = checkpoint.IsFallbackStopFailureReported;
@@ -275,9 +286,13 @@ public class PairStateMachine
             _stateChangedAt = checkpoint.StateChangedAt;
 
         if (_machine.State == PairState.Maintenance)
-            _nextMaintenanceReminder = GetNextMaintenanceReminder();
-        else
-            _recoverySchedule.RegisterFailure(); // Like after a failover, the first recovery has to wait.
+        {
+            _maintenanceReminder.Continue(checkpoint.MaintenanceReportedAt ?? checkpoint.StateChangedAt);
+            return;
+        }
+
+        _isMainStartedByWarden = checkpoint.IsMainStartedByWarden;
+        _mustRepeatFailover = true;
     }
 
     /// <summary>
@@ -289,13 +304,13 @@ public class PairStateMachine
     {
         bool isFallbackRunning = _fallbackHealth == HealthStatus.Running && !_fallbackTarget.IsObserveOnly;
 
-        if (_recoveryStartedByWarden && isFallbackRunning && _machine.CanFire(PairTrigger.RecoveryCancelled))
+        if (_isMainStartedByWarden && isFallbackRunning && _machine.CanFire(PairTrigger.RecoveryCancelled))
             await FireAsync(PairTrigger.RecoveryCancelled, reason);
     }
 
     private Task StartMaintenanceAsync()
     {
-        _nextMaintenanceReminder = GetNextMaintenanceReminder();
+        _maintenanceReminder.RegisterReport();
 
         return NotifyAsync(new MaintenanceChanged(
             $"{Name} is in maintenance mode. Warden still checks its services, but neither starts nor stops them, so there is no failover."));
@@ -306,24 +321,13 @@ public class PairStateMachine
     /// </summary>
     private async Task RemindOfMaintenanceAsync()
     {
-        TimeSpan duration = MaintenanceDuration;
-        if (duration < _nextMaintenanceReminder)
+        if (!_maintenanceReminder.IsDue)
             return;
 
-        _nextMaintenanceReminder = GetNextMaintenanceReminder();
-        await NotifyAsync(new MaintenanceChanged($"{Name} has been in maintenance mode for {duration.TotalHours:0} hours. There is still no failover."));
+        _maintenanceReminder.RegisterReport();
+        double hours = Math.Max(24, (_timeProvider.GetUtcNow() - _stateChangedAt).TotalHours); // The clock may have been set back.
+        await NotifyAsync(new MaintenanceChanged($"{Name} has been in maintenance mode for {hours:0} hours. There is still no failover."));
     }
-
-    /// <summary>
-    /// How long the current maintenance has lasted. Unlike a timestamp, this also works after a restart.
-    /// </summary>
-    private TimeSpan MaintenanceDuration => _timeProvider.GetUtcNow() - _stateChangedAt;
-
-    /// <summary>
-    /// Returns after which duration the next reminder follows. If the clock was set back, this is not earlier than after the first day.
-    /// </summary>
-    private TimeSpan GetNextMaintenanceReminder()
-        => MaintenanceReminderInterval * (Math.Max(0, Math.Floor(MaintenanceDuration / MaintenanceReminderInterval)) + 1);
 
     private Task EndMaintenanceAsync()
     {
@@ -396,7 +400,9 @@ public class PairStateMachine
         {
             await FireAsync(PairTrigger.HealthCheckOk, _machine.State == PairState.Degraded
                 ? "The main service is healthy again."
-                : "The main service is running again, although Warden has not started it.");
+                : _isMainStartedByWarden
+                    ? "The main service is running, because Warden had already started it before."
+                    : "The main service is running again, although Warden has not started it.");
         }
         else if (IsMainStable && _machine.CanFire(PairTrigger.RecoveryConfirmed))
         {
@@ -407,18 +413,24 @@ public class PairStateMachine
     /// <summary>
     /// Turns Startup or Healthy into Degraded. Degraded leads to a failover after enough failed checks in a row.
     /// After the failover, Warden starts the main service again when it is due. If that does not work, it goes back.
+    /// After a restart of Warden, the failover has to be repeated first.
     /// </summary>
     private async Task HandleFailedCheckAsync()
     {
         switch (_machine.State)
         {
+            case PairState.FallbackActive or PairState.MainDown when _mustRepeatFailover:
+                if (_mainChecks.Failures >= _policy.FailureThreshold)
+                    await RepeatFailoverAsync();
+                return;
+
             case PairState.FallbackActive or PairState.MainDown when IsRecoveryDue:
                 await StartRecoveryAsync();
                 return;
 
             // If Warden has just started the main service, it may need some time to become healthy.
             // Otherwise, a single failed check is enough, because the fallback is still running.
-            case PairState.Recovering when _recoveryStartedByWarden && !_mainChecks.HasSucceeded && _mainChecks.Failures < _policy.FailureThreshold:
+            case PairState.Recovering when _isMainStartedByWarden && !_mainChecks.HasSucceeded && _mainChecks.Failures < _policy.FailureThreshold:
                 return;
         }
 
@@ -446,10 +458,8 @@ public class PairStateMachine
     /// </summary>
     private async Task FailOverAsync()
     {
-        await TryAsync("stop main target", () => _mainTarget.StopAsync());
-        Exception? fallbackError = await _fallback.StartForFailoverAsync(_fallbackHealth);
-
-        _recoverySchedule.RegisterFailure();
+        Exception? fallbackError = await SwitchToFallbackAsync(isNewOutage: true);
+        _isMainStartedByWarden = false; // Even if it could not be stopped. Who started it only matters within an outage.
         _recoveryFailureReported = false;
 
         string fallbackResult = _fallbackTarget.IsNone ? "There is no fallback."
@@ -463,12 +473,47 @@ public class PairStateMachine
     }
 
     /// <summary>
+    /// Repeats the failover of an earlier outage after a restart of Warden. The services may have changed in the meantime.
+    /// If the server has been restarted as well, it may have started both of them, and possibly none of them works,
+    /// for example because the broken main service uses the port of the fallback. There is no second alert for the same outage.
+    /// </summary>
+    private async Task RepeatFailoverAsync()
+    {
+        Exception? fallbackError = await SwitchToFallbackAsync(isNewOutage: false);
+        await NotifyAsync(new FailoverRepeated($"After the restart, the main service failed {DescribeChecks(_mainChecks.Failures)} "
+            + $"(status: {_mainHealth}). Warden has repeated the failover."));
+
+        if (fallbackError is not null)
+            await _fallback.ReportStartFailureAsync(fallbackError);
+    }
+
+    /// <summary>
+    /// Stops the main service and starts the fallback. An unhealthy fallback gets a fresh start.
+    /// </summary>
+    /// <returns>An error for <see cref="FallbackController.ReportStartFailureAsync"/>, or null if the fallback was started.</returns>
+    private async Task<Exception?> SwitchToFallbackAsync(bool isNewOutage)
+    {
+        _mustRepeatFailover = false;
+        await StopMainAsync();
+        Exception? fallbackError = await _fallback.StartForFailoverAsync(_fallbackHealth, isNewOutage);
+
+        _recoverySchedule.RegisterFailure();
+        return fallbackError;
+    }
+
+    private async Task StopMainAsync()
+    {
+        if (await TryAsync("stop main target", () => _mainTarget.StopAsync()) is null)
+            _isMainStartedByWarden = false;
+    }
+
+    /// <summary>
     /// Starts the main service again, while the fallback keeps running. The next checks show whether this works.
     /// </summary>
     private async Task StartRecoveryAsync()
     {
         // If the main service is still running but hangs, starting it would have no effect.
-        await TryAsync("stop main target", () => _mainTarget.StopAsync());
+        await StopMainAsync();
         _mainStartError = await TryAsync("start main target", () => _mainTarget.StartAsync());
 
         // Even after an error, the checks decide. The main service may only be starting slowly.
@@ -482,11 +527,21 @@ public class PairStateMachine
     /// </summary>
     private async Task AbortRecoveryAsync()
     {
-        await TryAsync("stop main target", () => _mainTarget.StopAsync());
-        Exception? fallbackError = await _fallback.EnsureStartedAsync();
+        bool wasStartedByWarden = _isMainStartedByWarden;
+        Exception? fallbackError;
 
-        _recoverySchedule.RegisterFailure();
-        await ReportRecoveryFailureAsync();
+        if (_mustRepeatFailover)
+        {
+            fallbackError = await SwitchToFallbackAsync(isNewOutage: false);
+        }
+        else
+        {
+            await StopMainAsync();
+            fallbackError = await _fallback.EnsureStartedAsync();
+            _recoverySchedule.RegisterFailure();
+        }
+
+        await ReportRecoveryFailureAsync(wasStartedByWarden);
 
         if (fallbackError is not null)
             await _fallback.ReportStartFailureAsync(fallbackError);
@@ -496,16 +551,16 @@ public class PairStateMachine
     /// Reports a failed recovery. Warden may need many attempts, so it only reports its first failed attempt in an outage.
     /// Whoever starts the main service by hand is always informed.
     /// </summary>
-    private async Task ReportRecoveryFailureAsync()
+    private async Task ReportRecoveryFailureAsync(bool wasStartedByWarden)
     {
         string message = $"The return to the main service for {Name} failed. {DescribeFailedRecovery()}";
         await NotifyAsync(new OperationFailed(message));
 
-        if (_recoveryStartedByWarden && _recoveryFailureReported)
+        if (wasStartedByWarden && _recoveryFailureReported)
             return;
 
         _recoveryFailureReported = true;
-        string note = _recoveryStartedByWarden ? " Further failed attempts are only logged." : "";
+        string note = wasStartedByWarden ? " Further failed attempts are only logged." : "";
         await NotifyAsync(new RecoveryFailed($"{message} {DescribeWayBack()}{note}"));
     }
 

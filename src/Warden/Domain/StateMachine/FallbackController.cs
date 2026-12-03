@@ -14,7 +14,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     private readonly CheckStreak _checks = new(policy.PendingTimeout, timeProvider);
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private readonly RetryBackoff _stops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
-    private bool _hasBeenStable; // Since the failover or the last restart
+    private bool _hasBeenStable; // Since the failover or the last fresh start
 
     /// <summary>
     /// True if a failure has been reported, until the fallback is stable again or the next failover begins.
@@ -32,11 +32,13 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
     public bool IsAvailable => !IsFailureReported && !target.IsObserveOnly;
 
     /// <summary>
-    /// Starts the fallback for a failover. Problems from earlier outages no longer count.
+    /// Starts the fallback for a failover.
     /// </summary>
     /// <param name="status">The last known status of the fallback.</param>
+    /// <param name="isNewOutage">If true, problems from earlier outages no longer count. If false, the failover is only repeated
+    /// after a restart of Warden, so the admin still knows what has already been reported.</param>
     /// <returns>An error for <see cref="ReportStartFailureAsync"/>, or null if the fallback was started.</returns>
-    public async Task<Exception?> StartForFailoverAsync(HealthStatus? status)
+    public async Task<Exception?> StartForFailoverAsync(HealthStatus? status, bool isNewOutage)
     {
         // An unhealthy fallback that is already running needs a fresh start, for example if it did not get its port before.
         if (status == HealthStatus.Crashed)
@@ -45,9 +47,13 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         _checks.Reset();
         _starts.Reset();
         _stops.Reset();
-        IsFailureReported = false;
         _hasBeenStable = false;
-        IsStopFailureReported = false;
+
+        if (isNewOutage)
+        {
+            IsFailureReported = false;
+            IsStopFailureReported = false;
+        }
 
         return await TryStartAsync();
     }

@@ -40,7 +40,7 @@ public class PairRunner
         _logger = logger;
         _timeProvider = timeProvider;
         _stateMachine.OnEventAsync += HandleEventAsync;
-        _alerts.UnsentEmailsChanged += emails => _checkpoints.Update(_stateMachine.Name, emails);
+        _alerts.EmailCreated += UpdateCheckpoint;
     }
 
     /// <summary>
@@ -106,8 +106,9 @@ public class PairRunner
     }
 
     /// <summary>
-    /// Must not be called during a check. The state changes at the beginning of a failover, but its alert only follows at the end.
-    /// If Warden crashed in between, the new state would hide that the admin does not know about the outage yet.
+    /// Is called after each check and when there is a new email, but never at another time during a check. The state changes at the
+    /// beginning of a failover, but its alert only follows at the end. If Warden crashed in between, the new state would hide
+    /// that the admin does not know about the outage yet.
     /// </summary>
     private void UpdateCheckpoint() => _checkpoints.Update(_stateMachine.Name, _stateMachine.Checkpoint);
 
@@ -144,6 +145,7 @@ public class PairRunner
                 _logger.LogInformation("Pair '{PairName}': {Message}", _stateMachine.Name, change.Message);
                 _history.Add(new HistoryEntry(_stateMachine.Name, change.Time, change.From, change.To, change.Reason));
             }),
+            FailoverRepeated => Run(() => _logger.LogInformation("Pair '{PairName}': {Message}", _stateMachine.Name, pairEvent.Message)),
             OperationFailed => Run(() => _logger.LogWarning("Operation failed in pair '{PairName}': {Message}", _stateMachine.Name, pairEvent.Message)),
             PairAlert alert => _alerts.SendAsync(GetSubject(alert), alert.Message)
         };

@@ -8,16 +8,22 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// How often loading and the last save are tried. Another program can block a file for a moment, for example a virus scanner.
+    /// </summary>
+    private const int MaxAttempts = 5;
+
     private string? _lastProblem;
 
     /// <inheritdoc/>
     /// <remarks>The host waits for this before it starts the worker, so the last state of all pairs is already known.</remarks>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (await TryAsync(() => checkpoints.LoadAsync(cancellationToken)) is { } checkpointError)
-            logger.LogError(checkpointError, "The last state cannot be read ({Error}). Warden begins from the start, so it may repeat some alerts.", checkpointError.Message);
+        if (await TryRepeatedlyAsync(() => TryAsync(() => checkpoints.LoadAsync(cancellationToken)), cancellationToken) is { } checkpointError)
+            logger.LogError(checkpointError, "The last state cannot be read ({Error}). Warden begins from the start, so it may repeat some alerts. "
+                + "Emails that have not been sent yet are lost.", checkpointError.Message);
 
-        if (await TryAsync(() => history.LoadAsync(cancellationToken)) is { } historyError)
+        if (await TryRepeatedlyAsync(() => TryAsync(() => history.LoadAsync(cancellationToken)), cancellationToken) is { } historyError)
             logger.LogError(historyError, "The history cannot be read ({Error}). New changes are still saved.", historyError.Message);
 
         await base.StartAsync(cancellationToken);
@@ -37,17 +43,35 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
             // Warden is stopping. The host has already ended the worker, so there are no further changes.
         }
 
-        await SaveAsync();
+        await TryRepeatedlyAsync(SaveAsync, CancellationToken.None);
     }
 
     /// <summary>
     /// Saves all changes. A problem with one of the files does not affect the other one.
     /// </summary>
-    private async Task SaveAsync()
+    /// <returns>The error, or null if everything has been saved.</returns>
+    private async Task<Exception?> SaveAsync()
     {
         Exception? checkpointError = await TryAsync(checkpoints.SaveAsync);
         Exception? historyError = await TryAsync(history.SaveAsync);
-        LogNewResult(checkpointError ?? historyError);
+        Exception? error = checkpointError ?? historyError;
+        LogNewResult(error);
+        return error;
+    }
+
+    /// <summary>
+    /// Repeats an action until it works, but only a few times. Returns the last error, or null if it has worked.
+    /// </summary>
+    private async Task<Exception?> TryRepeatedlyAsync(Func<Task<Exception?>> tryAsync, CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            Exception? error = await tryAsync();
+            if (error is null || attempt == MaxAttempts)
+                return error;
+
+            await Task.Delay(Interval, timeProvider, ct);
+        }
     }
 
     private static async Task<Exception?> TryAsync(Func<Task> action)
@@ -77,6 +101,6 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
             logger.LogInformation("The history and the current state can be saved again.");
         else
             logger.LogError(error, "The history or the current state cannot be saved ({Error}). Warden keeps trying and still monitors all pairs. "
-                + "Until this works again, it may repeat some alerts after a restart.", error.Message);
+                + "If it is restarted before this works again, it may repeat some alerts, and emails that have not been sent yet may be lost.", error.Message);
     }
 }

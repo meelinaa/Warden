@@ -21,12 +21,25 @@ public class PairRunnerFactory(IOptions<MonitorSettings> options, IMonitorTarget
     {
         IMonitorTarget main = targetFactory.Create(pair.Main);
         IMonitorTarget fallback = targetFactory.Create(pair.Fallback);
-        PairStateMachine stateMachine = new(pair.Name, main, fallback, pair.ToPolicy(), timeProvider, checkpoints.GetLast(pair.Name));
-        PairAlerts alerts = new(pair.Name, TimeSpan.FromMinutes(options.Value.AlertCooldownMinutes), emailNotifier, logger, timeProvider);
-        PairRunner runner = new(stateMachine, alerts, TimeSpan.FromSeconds(pair.HealthCheckIntervalSeconds), maintenanceMode,
+        string targets = $"{pair.Main.ToDefinition().Id}, {pair.Fallback.ToDefinition().Id}";
+        PairStateMachine stateMachine = new(pair.Name, main, fallback, pair.ToPolicy(), timeProvider, checkpoints.GetLast(pair.Name), targets);
+        PairRunner runner = new(stateMachine, CreateAlerts(pair.Name), TimeSpan.FromSeconds(pair.HealthCheckIntervalSeconds), maintenanceMode,
             history, checkpoints, logger, timeProvider);
 
         pairManager.Register(pair.Name, stateMachine);
         return runner;
     }
+
+    /// <summary>
+    /// Sends the last emails of all pairs that are no longer configured, for example because they were renamed.
+    /// </summary>
+    public void SendEmailsOfRemovedPairs()
+    {
+        IEnumerable<string> configuredPairs = options.Value.MonitorPairs.Select(pair => pair.Name);
+        foreach (string removedPair in checkpoints.LastPairNames.Except(configuredPairs, StringComparer.OrdinalIgnoreCase))
+            CreateAlerts(removedPair).Resend(checkpoints.GetLastUnsentEmails(removedPair));
+    }
+
+    private PairAlerts CreateAlerts(string pairName)
+        => new(pairName, TimeSpan.FromMinutes(options.Value.AlertCooldownMinutes), emailNotifier, checkpoints, logger, timeProvider);
 }

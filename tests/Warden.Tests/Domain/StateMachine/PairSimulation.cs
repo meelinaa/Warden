@@ -24,6 +24,7 @@ public abstract class PairSimulation
     protected readonly List<string> _fallbackStops = [];
     protected readonly List<string> _failedFallbackStops = [];
     protected readonly List<string> _failedOperations = [];
+    protected readonly List<string> _repeatedFailovers = [];
     protected readonly List<StateChanged> _stateChanges = [];
     protected readonly List<string> _maintenanceChanges = [];
 
@@ -44,9 +45,9 @@ public abstract class PairSimulation
     /// <summary>
     /// Creates a pair that has not been checked yet.
     /// </summary>
-    protected PairStateMachine CreateNewPair(PairPolicy policy, PairCheckpoint? checkpoint = null)
+    protected PairStateMachine CreateNewPair(PairPolicy policy, PairCheckpoint? checkpoint = null, string targets = "")
     {
-        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time, checkpoint);
+        var machine = new PairStateMachine("TestPair", _main, _fallback, policy, _time, checkpoint, targets);
         machine.On<PairEvent>(Record);
         return machine;
     }
@@ -122,6 +123,7 @@ public abstract class PairSimulation
             FallbackStopped => _fallbackStops,
             FallbackNotStopped => _failedFallbackStops,
             OperationFailed => _failedOperations,
+            FailoverRepeated => _repeatedFailovers,
             MaintenanceChanged => _maintenanceChanges,
             StateChanged => throw new InvalidOperationException("This event has already been handled.")
         };

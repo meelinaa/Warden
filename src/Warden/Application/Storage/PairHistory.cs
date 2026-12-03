@@ -12,10 +12,11 @@ public sealed class PairHistory(IHistoryStore store)
     public const int MaxEntries = 1000;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Queue<(long Number, HistoryEntry Entry)>> _entries = [];
+    private readonly Dictionary<string, Queue<(long Number, HistoryEntry Entry)>> _entries = [with(StringComparer.OrdinalIgnoreCase)];
     private long _lastNumber;
     private long _lastSavedNumber;
     private int _storedCount; // Also includes old entries that are no longer needed
+    private bool _hasTooManyStoredEntries;
 
     /// <summary>
     /// Loads the entries that were saved before the last restart. Has to be called before all other methods.
@@ -58,7 +59,8 @@ public sealed class PairHistory(IHistoryStore store)
 
     /// <summary>
     /// Saves all new entries. If this fails, they are saved the next time. Old entries are only removed from the store
-    /// once they make up most of it. Otherwise, all entries would have to be written every time.
+    /// once they make up most of it. Otherwise, all entries would have to be written every time. If removing them fails,
+    /// it is repeated the next time, but new entries are still saved.
     /// </summary>
     public async Task SaveAsync()
     {
@@ -67,7 +69,7 @@ public sealed class PairHistory(IHistoryStore store)
         HistoryEntry[] newEntries;
         lock (_lock)
         {
-            if (_lastNumber == _lastSavedNumber)
+            if (_lastNumber == _lastSavedNumber && !_hasTooManyStoredEntries)
                 return;
 
             lastNumber = _lastNumber;
@@ -76,17 +78,19 @@ public sealed class PairHistory(IHistoryStore store)
             newEntries = [.. ordered.Where(numbered => numbered.Number > _lastSavedNumber).Select(numbered => numbered.Entry)];
         }
 
-        if (_storedCount + newEntries.Length > 2 * allEntries.Length + MaxEntries)
-        {
-            await store.ReplaceAsync(allEntries);
-            _storedCount = allEntries.Length;
-        }
-        else
+        if (newEntries.Length > 0)
         {
             await store.AppendAsync(newEntries);
             _storedCount += newEntries.Length;
+            _lastSavedNumber = lastNumber;
         }
 
-        _lastSavedNumber = lastNumber;
+        _hasTooManyStoredEntries = _storedCount > 2 * allEntries.Length + MaxEntries;
+        if (!_hasTooManyStoredEntries)
+            return;
+
+        await store.ReplaceAsync(allEntries);
+        _storedCount = allEntries.Length;
+        _hasTooManyStoredEntries = false;
     }
 }

@@ -6,6 +6,8 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
+using Warden.Application.Notifications;
+using Warden.Application.Storage;
 using Warden.Domain.Monitoring;
 using Warden.Domain.StateMachine;
 using Warden.Infrastructure.Monitoring.Targets;
@@ -22,6 +24,16 @@ public class WorkerTests : MonitoringTests
     {
         _sut = new Worker(Options.Create(_settings), CreateFactory(), _workerLogger);
     }
+
+    /// <summary>
+    /// Creates a second pair. Its targets have to be set up as well.
+    /// </summary>
+    private static MonitorPairConfig CreateOtherPair() => new()
+    {
+        Name = "OtherPair",
+        Main = new MonitorTargetConfig { Type = "none" },
+        Fallback = new MonitorTargetConfig { Type = "none" }
+    };
 
     // [R]IGHT: The worker monitors the pair until it is stopped
     [Fact]
@@ -45,7 +57,7 @@ public class WorkerTests : MonitoringTests
     public async Task ExecuteAsync_MonitorsAllPairsAtTheSameTime()
     {
         // Arrange: The check of the first pair never ends
-        var slowPair = new MonitorPairConfig { Name = "SlowPair" };
+        var slowPair = CreateOtherPair();
         _settings.MonitorPairs.Insert(0, slowPair);
         var slowMock = new Mock<IMonitorTarget>();
         slowMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>()))
@@ -61,7 +73,53 @@ public class WorkerTests : MonitoringTests
 
         // Assert
         Assert.Equal(PairState.Healthy, Snapshot?.State);
-        Assert.Null(_pairManager.Get("SlowPair")?.Snapshot.LastCheckedAt);
+        Assert.Null(_pairManager.Get("OtherPair")?.Snapshot.LastCheckedAt);
+    }
+
+    // [E]RROR: Some operations block their thread, for example starting a Windows service. This must not delay other pairs either.
+    [Fact]
+    public async Task ExecuteAsync_MonitorsOtherPairs_WhileOneBlocksItsThread()
+    {
+        // Arrange
+        using var mayContinue = new ManualResetEventSlim();
+        var blockingPair = CreateOtherPair();
+        _settings.MonitorPairs.Insert(0, blockingPair);
+        _targetFactoryMock.Setup(f => f.Create(blockingPair.Main))
+            .Returns(new FakeMonitorTarget(HealthStatus.Running) { OnCheck = () => mayContinue.Wait(TimeSpan.FromSeconds(20)) });
+        _targetFactoryMock.Setup(f => f.Create(blockingPair.Fallback)).Returns(new NoOpMonitor());
+        UseTargets(new FakeMonitorTarget(HealthStatus.Running), new NoOpMonitor());
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => Snapshot?.LastCheckedAt is not null);
+        var blockedSnapshot = _pairManager.Get("OtherPair")?.Snapshot;
+        mayContinue.Set();
+        await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.NotNull(blockedSnapshot);
+        Assert.Null(blockedSnapshot.LastCheckedAt);
+    }
+
+    // [E]RROR: The last emails of a pair that was renamed are still sent
+    [Fact]
+    public async Task ExecuteAsync_SendsEmailsOfRemovedPairs()
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.Running), new NoOpMonitor());
+        _checkpointStore.State = new SavedState(DateTimeOffset.UtcNow, new Dictionary<string, SavedPair>
+        {
+            ["Old name"] = new(null, [new UnsentEmail("SERVICE RECOVERED", "text", DateTimeOffset.UtcNow)])
+        });
+        await Checkpoints!.LoadAsync(CancellationToken.None);
+
+        // Act
+        await _sut.StartAsync(CancellationToken.None);
+        await Wait.UntilAsync(() => _emailNotifierMock.Invocations.Count > 0);
+        await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("Old name", "SERVICE RECOVERED", "text"), Times.Once);
     }
 
     // [E]RROR: Stopping Warden while a health check is running must not stop a healthy service

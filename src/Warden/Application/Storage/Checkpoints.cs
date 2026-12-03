@@ -5,9 +5,10 @@ namespace Warden.Application.Storage;
 
 /// <summary>
 /// Knows what Warden needs to continue after a restart: the state of every pair and its unsent emails. An update never waits
-/// for the disk, because <see cref="StorageWriter"/> saves the changes later. Several threads may update the pairs at the same time.
+/// for the disk. <see cref="StorageWriter"/> saves the changes later, and <see cref="SaveBeforeSendingAsync"/> before every email.
+/// Except for loading, several threads may use this class at the same time.
 /// </summary>
-public sealed class Checkpoints(ICheckpointStore store, TimeProvider timeProvider)
+public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> logger, TimeProvider timeProvider) : IEmailOutbox
 {
     /// <summary>
     /// After a longer break, Warden begins from the start, because it does not know what has happened in the meantime.
@@ -20,46 +21,124 @@ public sealed class Checkpoints(ICheckpointStore store, TimeProvider timeProvide
     /// </summary>
     private static readonly TimeSpan SaveInterval = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// How often Warden tries to save the state before an email. Another program can block the file for a moment, for example a virus scanner.
+    /// </summary>
+    private const int MaxAttempts = 5;
+
+    private static readonly TimeSpan RetryPause = TimeSpan.FromSeconds(1);
+
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, SavedPair> _pairs = [];
-    private SavedState? _lastState; // From before the restart
+    private readonly SemaphoreSlim _saving = new(initialCount: 1);
+    private readonly Dictionary<string, SavedPair> _pairs = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Dictionary<string, SavedPair> _lastPairs = [with(StringComparer.OrdinalIgnoreCase)]; // From before the restart
+    private DateTimeOffset? _lastSavedAt; // Also from before the restart
     private bool _hasChanged;
     private long _savedAt;
 
     /// <summary>
+    /// The names of all pairs from before the restart. Some of them may no longer be configured.
+    /// </summary>
+    public IReadOnlyCollection<string> LastPairNames => _lastPairs.Keys;
+
+    /// <summary>
     /// Loads the state from before the restart. Has to be called before all other methods.
     /// </summary>
-    public async Task LoadAsync(CancellationToken ct) => _lastState = await store.LoadAsync(ct);
+    public async Task LoadAsync(CancellationToken ct)
+    {
+        if (await store.LoadAsync(ct) is not { } state)
+            return;
+
+        _lastSavedAt = state.SavedAt;
+        foreach ((string pairName, SavedPair pair) in state.Pairs)
+        {
+            _lastPairs[pairName] = pair;
+
+            // Otherwise, the first save would lose the emails of all pairs that have not been started yet. This does not apply to
+            // the old state. If a pair was removed and added again much later, its old state would look as if it was up to date.
+            if (pair.UnsentEmails.Count > 0)
+                _pairs[pairName] = new SavedPair(null, pair.UnsentEmails);
+        }
+
+        _savedAt = timeProvider.GetTimestamp(); // Nothing has changed yet.
+    }
 
     /// <summary>
     /// Returns what was known about the pair before the restart, or null if the pair has to begin from the start.
+    /// If the clock was set back in the meantime, the break seems to be negative. Then, its real length is unknown.
     /// </summary>
     public PairCheckpoint? GetLast(string pairName)
-        => timeProvider.GetUtcNow() - _lastState?.SavedAt <= MaxBreak ? FindLastPair(pairName)?.Checkpoint : null;
+        => (timeProvider.GetUtcNow() - _lastSavedAt)?.Duration() <= MaxBreak ? _lastPairs.GetValueOrDefault(pairName)?.Checkpoint : null;
 
     /// <summary>
     /// Returns the emails that had not been sent before the restart. They are also needed after a long break.
     /// </summary>
-    public IReadOnlyList<UnsentEmail> GetLastUnsentEmails(string pairName) => FindLastPair(pairName)?.UnsentEmails ?? [];
+    public IReadOnlyList<UnsentEmail> GetLastUnsentEmails(string pairName) => _lastPairs.GetValueOrDefault(pairName)?.UnsentEmails ?? [];
 
     /// <summary>
-    /// The unsent emails have to be updated first. If Warden crashes in between, it repeats an alert in the worst case.
-    /// The other way round, the alert could get lost.
+    /// Updates the state of a pair. If there is a new email that belongs to it, the email has to be updated first.
+    /// If Warden crashes in between, it repeats an alert in the worst case. The other way round, the alert could get lost.
     /// </summary>
     public void Update(string pairName, PairCheckpoint checkpoint) => Update(pairName, pair => pair with { Checkpoint = checkpoint });
 
+    /// <inheritdoc/>
     public void Update(string pairName, IReadOnlyList<UnsentEmail> unsentEmails) => Update(pairName, pair => pair with { UnsentEmails = unsentEmails });
 
     /// <summary>
     /// Saves the state if it has changed or was last saved a minute ago. If this fails, it is repeated the next time.
-    /// Must not be called several times at once.
     /// </summary>
     public async Task SaveAsync()
+    {
+        await _saving.WaitAsync();
+        try
+        {
+            await SaveNowAsync();
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// If this is not possible, the old state is deleted, so it cannot hide an outage. After a restart, Warden then begins from the start.
+    /// </remarks>
+    public async Task SaveBeforeSendingAsync()
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            await _saving.WaitAsync(); // Also for deleting. Otherwise, this could delete a state that has just been saved.
+            try
+            {
+                await SaveNowAsync();
+                return;
+            }
+            catch (Exception) when (attempt < MaxAttempts)
+            {
+                // There is another attempt.
+            }
+            catch (Exception)
+            {
+                await DeleteAsync();
+                return;
+            }
+            finally
+            {
+                _saving.Release();
+            }
+
+            await Task.Delay(RetryPause, timeProvider);
+        }
+    }
+
+    private async Task SaveNowAsync()
     {
         SavedState state;
         lock (_lock)
         {
-            if (_pairs.Count == 0 || (!_hasChanged && timeProvider.GetElapsedTime(_savedAt) < SaveInterval))
+            bool isUpToDate = _pairs.Count == 0 || timeProvider.GetElapsedTime(_savedAt) < SaveInterval;
+            if (!_hasChanged && isUpToDate)
                 return;
 
             state = new SavedState(timeProvider.GetUtcNow(), new Dictionary<string, SavedPair>(_pairs));
@@ -75,11 +154,22 @@ public sealed class Checkpoints(ICheckpointStore store, TimeProvider timeProvide
         {
             lock (_lock)
                 _hasChanged = true;
-            throw;
+            throw; // StorageWriter logs this, because it has the same problem.
         }
     }
 
-    private SavedPair? FindLastPair(string pairName) => _lastState?.Pairs.GetValueOrDefault(pairName);
+    private async Task DeleteAsync()
+    {
+        try
+        {
+            await store.DeleteAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The last state can neither be replaced nor deleted ({Error}). If you restart Warden before this works again, "
+                + "delete checkpoint.json first. Otherwise, Warden may not report a new outage.", ex.Message);
+        }
+    }
 
     private void Update(string pairName, Func<SavedPair, SavedPair> update)
     {
@@ -90,8 +180,11 @@ public sealed class Checkpoints(ICheckpointStore store, TimeProvider timeProvide
             if (newPair == oldPair)
                 return;
 
-            _pairs[pairName] = newPair;
             _hasChanged = true;
+            if (newPair is { Checkpoint: null, UnsentEmails.Count: 0 })
+                _pairs.Remove(pairName); // For example, the last email of a pair that is no longer configured has been sent.
+            else
+                _pairs[pairName] = newPair;
         }
     }
 }

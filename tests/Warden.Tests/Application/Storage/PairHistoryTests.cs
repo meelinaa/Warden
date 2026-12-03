@@ -165,6 +165,47 @@ public class PairHistoryTests
         Assert.Equal(CreateEntries(2502, 3502), _store.Entries);
     }
 
+    // [E]RROR: Another program can prevent that old entries are removed, for example because it reads the file. New entries
+    // must still be saved. Warden keeps trying to remove the old ones, even without new entries.
+    [Fact]
+    public async Task SaveAsync_SavesNewEntries_WhenOldOnesCannotBeRemoved()
+    {
+        // Arrange: 3000 entries are in the store, but only 1000 of them are still needed
+        for (var number = 1; number <= 3000; number += 1000)
+        {
+            Add(CreateEntries(number, number + 999));
+            await _sut.SaveAsync();
+        }
+
+        _store.ReplaceError = new IOException("file in use");
+
+        // Act & Assert
+        Add(CreateEntry(3001));
+        await Assert.ThrowsAsync<IOException>(_sut.SaveAsync);
+        Assert.Equal(CreateEntries(1, 3001), _store.Entries);
+
+        await Assert.ThrowsAsync<IOException>(_sut.SaveAsync);
+        Assert.Equal(CreateEntries(1, 3001), _store.Entries); // Nothing was saved twice.
+
+        _store.ReplaceError = null;
+        await _sut.SaveAsync();
+        Assert.Equal(CreateEntries(2002, 3001), _store.Entries);
+
+        await _sut.SaveAsync();
+        Assert.Equal((4, 3), (_store.Appends, _store.Replacements));
+    }
+
+    // [B]OUNDARY: The case of the name does not matter, like in the settings. If it is changed there, the history is kept.
+    [Fact]
+    public void GetNewest_IgnoresCaseOfTheName()
+    {
+        // Act
+        Add(CreateEntry(1, "shop"), CreateEntry(2, "Shop"));
+
+        // Assert
+        Assert.Equal([CreateEntry(2, "Shop"), CreateEntry(1, "shop")], _sut.GetNewest("SHOP"));
+    }
+
     // [C]ROSS-CHECK: After old entries have been removed, the entries of all pairs are still in the right order
     [Fact]
     public async Task SaveAsync_KeepsTheOrderOfAllPairs_WhenOldEntriesAreRemoved()

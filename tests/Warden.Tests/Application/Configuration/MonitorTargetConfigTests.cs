@@ -29,6 +29,17 @@ public class MonitorTargetConfigTests
         ], targets);
     }
 
+    // [C]ROSS-CHECK: The ID is saved in a file. It must not contain the URL, because this could contain a password.
+    [Theory]
+    [InlineData("WindowsService", "Windows service OrderService")]
+    [InlineData("Docker", "Container orders")]
+    [InlineData("Ping", "URL")]
+    [InlineData("None", "None")]
+    public void Id_IdentifiesTarget_WithoutItsUrl(string type, string expected)
+    {
+        Assert.Equal(expected, CreateConfig(type).ToDefinition().Id);
+    }
+
     // [B]OUNDARY: For services and containers, the URL is optional. Without a fallback, there are no settings at all.
     [Fact]
     public void ToDefinition_OnlyNeedsRequiredSettings()

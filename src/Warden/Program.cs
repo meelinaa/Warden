@@ -45,7 +45,8 @@ builder.Services.AddSingleton<IMaintenanceMode>(services =>
 string dataFolder = Path.Combine(AppContext.BaseDirectory, "data");
 builder.Services.AddSingleton<IHistoryStore>(services =>
     ActivatorUtilities.CreateInstance<HistoryFile>(services, Path.Combine(dataFolder, "history.jsonl")));
-builder.Services.AddSingleton<ICheckpointStore>(new CheckpointFile(Path.Combine(dataFolder, "checkpoint.json")));
+builder.Services.AddSingleton<ICheckpointStore>(services =>
+    ActivatorUtilities.CreateInstance<CheckpointFile>(services, Path.Combine(dataFolder, "checkpoint.json")));
 builder.Services.AddSingleton<PairHistory>();
 builder.Services.AddSingleton<Checkpoints>();
 

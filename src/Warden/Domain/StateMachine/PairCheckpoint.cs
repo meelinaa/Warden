@@ -8,6 +8,21 @@ namespace Warden.Domain.StateMachine;
 public sealed record PairCheckpoint(PairState State, DateTimeOffset StateChangedAt)
 {
     /// <summary>
+    /// Identifies both targets. If one of them is replaced by another one, nothing has been reported about it yet.
+    /// </summary>
+    public string Targets { get; init; } = "";
+
+    /// <summary>
+    /// When the admin was last informed that the maintenance is active. Null without a maintenance.
+    /// </summary>
+    public DateTimeOffset? MaintenanceReportedAt { get; init; }
+
+    /// <summary>
+    /// True if Warden has started the main service to return to it, and has not stopped it since then.
+    /// </summary>
+    public bool IsMainStartedByWarden { get; init; }
+
+    /// <summary>
     /// True if a failed return to the main service has already been reported during this outage.
     /// </summary>
     public bool IsRecoveryFailureReported { get; init; }

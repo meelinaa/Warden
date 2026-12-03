@@ -15,8 +15,8 @@ public class PairStateMachineRandomTests
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(5);
 
     // [C]ROSS-CHECK: Whatever happens, Warden never stops a service that is needed. Once everything works again, the pair recovers.
-    // If Warden continues from its checkpoints after restarts and crashes, the admin always knows whether there is an outage,
-    // but is never informed twice. Without a checkpoint, Warden begins from the start.
+    // Warden and the whole server can be restarted at any time, and Warden can also crash. If it continues from its last checkpoint,
+    // the admin always knows whether there is an outage, but is never informed twice. Without a checkpoint, Warden begins from the start.
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
@@ -51,6 +51,7 @@ public class PairStateMachineRandomTests
         var main = new RandomTarget(random, RandomTarget.AnyStatus(random));
         var fallback = new RandomTarget(random, RandomTarget.AnyStatus(random));
         var admin = new Admin();
+        PairCheckpoint? saved = null;
         var machine = CreateMachine(checkpoint: null);
 
         // Act: Anything can happen at first, then both services work as they should
@@ -83,16 +84,17 @@ public class PairStateMachineRandomTests
         }
         else
         {
-            // Nobody has started the main service by hand, so the fallback still replaces it.
+            // Nobody has started the main service by hand, so the fallback still replaces it. If it has never been stable
+            // and hangs, Warden does not restart it, but the admin knows about it.
             Assert.Equal(PairState.FallbackActive, machine.CurrentState);
-            Assert.Equal(HealthStatus.Running, fallback.Status);
+            Assert.True(fallback.Status == HealthStatus.Running || admin.KnowsFailedFallback, $"Nobody knows that the fallback does not work ({fallback.Status}).");
         }
 
         PairStateMachine CreateMachine(PairCheckpoint? checkpoint)
         {
             var newMachine = new PairStateMachine("TestPair", main, fallback, policy, time, checkpoint);
-            if (usesCheckpoints)
-                newMachine.On<PairEvent>(admin.Learn);
+            newMachine.On<PairAlert>(_ => saved = newMachine.Checkpoint); // Before its email is sent, every alert is saved with the current state.
+            newMachine.On<PairEvent>(admin.Learn);
             return newMachine;
         }
 
@@ -100,9 +102,22 @@ public class PairStateMachineRandomTests
         {
             var isCrash = random.Next(2) == 0;
             if (!isCrash)
+            {
                 await EndSupervisionAsync(() => machine.ShutDownAsync());
+                saved = machine.Checkpoint;
+            }
 
-            machine = CreateMachine(usesCheckpoints ? machine.Checkpoint : null);
+            var isServerRestarted = random.Next(2) == 0;
+            if (isServerRestarted)
+            {
+                main.RestartServer();
+                fallback.RestartServer();
+            }
+
+            if (!usesCheckpoints)
+                admin = new Admin(); // Everything is reported again.
+
+            machine = CreateMachine(usesCheckpoints ? saved : null);
         }
 
         Task ToggleMaintenanceAsync()
@@ -128,6 +143,8 @@ public class PairStateMachineRandomTests
 
             await machine.TickAsync(CancellationToken.None);
             time.Advance(CheckInterval);
+            if (random.Next(2) == 0)
+                saved = machine.Checkpoint; // Otherwise, Warden crashes before this check is saved, or the disk is full.
 
             var mainIsHealthy = machine.LastMainHealth == HealthStatus.Running;
             var fallbackIsHealthy = machine.LastFallbackHealth == HealthStatus.Running;
@@ -139,7 +156,7 @@ public class PairStateMachineRandomTests
             Assert.False(!automaticRecovery && main.Calls.Contains("Start"), $"Started the main service although this is turned off. {context}");
 
             Assert.True(admin.Mistake is null, $"{admin.Mistake} {context}");
-            if (usesCheckpoints && machine.CurrentState != PairState.Maintenance)
+            if (machine.CurrentState != PairState.Maintenance)
             {
                 var isOutage = machine.CurrentState is PairState.FallbackActive or PairState.MainDown or PairState.Recovering;
                 Assert.True(isOutage == admin.KnowsOutage, $"The admin {(admin.KnowsOutage ? "still thinks" : "does not know")} that there is an outage. {context}");
@@ -153,11 +170,12 @@ public class PairStateMachineRandomTests
     private sealed class Admin
     {
         private bool _knowsFailedRecovery;
-        private bool _knowsFailedFallback;
         private bool _knowsFailedStop;
         private bool _knowsMaintenance;
 
         public bool KnowsOutage { get; private set; }
+
+        public bool KnowsFailedFallback { get; private set; }
 
         /// <summary>
         /// The first mistake. An assertion would have no effect here, because the state machine catches all errors of its handlers.
@@ -189,13 +207,13 @@ public class PairStateMachineRandomTests
                     break;
 
                 case FallbackFailed:
-                    Check(!_knowsFailedFallback, "The failed fallback is already known.");
-                    _knowsFailedFallback = true;
+                    Check(!KnowsFailedFallback, "The failed fallback is already known.");
+                    KnowsFailedFallback = true;
                     break;
 
                 case FallbackRecovered:
-                    Check(_knowsFailedFallback, "The failed fallback is not known.");
-                    _knowsFailedFallback = false;
+                    Check(KnowsFailedFallback, "The failed fallback is not known.");
+                    KnowsFailedFallback = false;
                     break;
 
                 case FallbackNotStopped:
@@ -223,7 +241,7 @@ public class PairStateMachineRandomTests
                 Mistake ??= mistake;
         }
 
-        private void ForgetProblems() => (KnowsOutage, _knowsFailedRecovery, _knowsFailedFallback, _knowsFailedStop) = (false, false, false, false);
+        private void ForgetProblems() => (KnowsOutage, _knowsFailedRecovery, KnowsFailedFallback, _knowsFailedStop) = (false, false, false, false);
     }
 
     /// <summary>
@@ -250,6 +268,11 @@ public class PairStateMachineRandomTests
         }
 
         /// <summary>
+        /// Possibly, the server has started the service, or it has changed in another way.
+        /// </summary>
+        public void RestartServer() => Status = AnyStatus(random);
+
+        /// <summary>
         /// From now on, the service can be started and stopped. Changes that were still running are completed.
         /// </summary>
         public void StopMisbehaving()
@@ -264,7 +287,9 @@ public class PairStateMachineRandomTests
             };
         }
 
-        public Task StartAsync(CancellationToken ct = default) => ChangeStatusAsync("Start", HealthStatus.Running);
+        /// <remarks>A service that hangs is already running, so starting it has no effect. It has to be stopped first.</remarks>
+        public Task StartAsync(CancellationToken ct = default)
+            => ChangeStatusAsync("Start", Status == HealthStatus.Crashed ? HealthStatus.Crashed : HealthStatus.Running);
 
         public Task StopAsync(CancellationToken ct = default) => ChangeStatusAsync("Stop", HealthStatus.Stopped);
 

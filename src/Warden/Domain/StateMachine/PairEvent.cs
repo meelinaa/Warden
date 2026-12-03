@@ -14,6 +14,11 @@ public sealed record StateChanged(PairState From, PairState To, DateTimeOffset T
     : PairEvent($"The state has changed from {From} to {To}. {Reason}");
 
 /// <summary>
+/// After a restart of Warden, the failover of an earlier outage has been repeated. The admin already knows about this outage.
+/// </summary>
+public sealed record FailoverRepeated(string Message) : PairEvent(Message);
+
+/// <summary>
 /// Something has not worked. Warden deals with it itself, so the admin does not have to know it at once.
 /// </summary>
 public sealed record OperationFailed(string Message) : PairEvent(Message);
