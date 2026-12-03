@@ -98,6 +98,8 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
     public async Task Host_EndsWithError_WhenNoPairCanBeMonitored()
     {
         // Arrange: Disposing a factory stops its host again, so it would throw the same error. Only the host is disposed.
+        // If the host failed too early, the factory could not return it any more.
+        using var mayFail = new ManualResetEventSlim();
         var failingFactory = new WardenApplicationFactory().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig
@@ -106,11 +108,12 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
                 Main = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://localhost" },
                 Fallback = new MonitorTargetConfig { Type = "None" }
             }));
-            services.AddSingleton<IMonitorTargetFactory>(new FailingTargetFactory());
+            services.AddSingleton<IMonitorTargetFactory>(new FailingTargetFactory(mayFail));
         }));
         using var host = failingFactory.Services.GetRequiredService<IHost>();
 
         // Act
+        mayFail.Set();
         var error = await Record.ExceptionAsync(() => host.WaitForShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10)));
 
         // Assert
@@ -140,8 +143,12 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
-    private sealed class FailingTargetFactory : IMonitorTargetFactory
+    private sealed class FailingTargetFactory(ManualResetEventSlim mayFail) : IMonitorTargetFactory
     {
-        public IMonitorTarget Create(MonitorTargetConfig config) => throw new InvalidOperationException("This target cannot be created.");
+        public IMonitorTarget Create(MonitorTargetConfig config)
+        {
+            mayFail.Wait(TimeSpan.FromSeconds(20));
+            throw new InvalidOperationException("This target cannot be created.");
+        }
     }
 }

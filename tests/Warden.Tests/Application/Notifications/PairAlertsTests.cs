@@ -59,6 +59,22 @@ public class PairAlertsTests
         return _emails.Select(email => email.Subject);
     }
 
+    /// <summary>
+    /// Returns how long Warden tries to send an email although the mail server is down. The clock only moves while the email is waiting
+    /// for its next attempt. Each time, it moves as far as the longest pause between two attempts.
+    /// </summary>
+    private async Task<TimeSpan> GetTimeUntilWardenGivesUpAsync(PairAlerts alerts)
+    {
+        for (var pause = 1; ; pause++)
+        {
+            await Wait.UntilAsync(() => _time.Waits == pause || alerts.PendingEmails.IsCompleted);
+            if (alerts.PendingEmails.IsCompleted)
+                return _time.GetUtcNow() - _time.Start;
+
+            _time.Advance(TimeSpan.FromMinutes(15));
+        }
+    }
+
     // [B]OUNDARY: The first three alerts of a kind are sent at once, the next ones are collected. Other kinds are not affected.
     [Fact]
     public async Task SendAsync_CollectsAlerts_AfterThreeOfTheSameKind()
@@ -559,12 +575,13 @@ public class PairAlertsTests
         // Arrange: Saving takes until the test allows it
         var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var events = new ConcurrentQueue<string>();
-        var (caller, saver) = (Environment.CurrentManagedThreadId, 0);
+        var caller = Environment.CurrentManagedThreadId;
+        var (isSending, isCallerBlocked) = (true, false);
         var sut = CreateAlerts();
         sut.EmailCreated += () => events.Enqueue($"created, in the outbox: {_outbox.UnsentEmails.Count}");
         _outbox.OnSave = () =>
         {
-            saver = Environment.CurrentManagedThreadId;
+            isCallerBlocked = isSending && Environment.CurrentManagedThreadId == caller;
             events.Enqueue("saving");
             return saved.Task;
         };
@@ -573,7 +590,9 @@ public class PairAlertsTests
             .Returns((string _, string subject, string _) => { events.Enqueue(subject); return Task.CompletedTask; });
 
         // Act
-        await sut.SendAsync(Crashed, "").WaitAsync(TimeSpan.FromSeconds(5));
+        var send = sut.SendAsync(Crashed, "");
+        isSending = false; // Later, the thread pool may also use this thread for saving.
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
         await Wait.UntilAsync(() => events.Contains("saving"));
         await Task.Delay(50); // Enough time for sending too early
         string[] beforeSaved = [.. events];
@@ -583,7 +602,7 @@ public class PairAlertsTests
         // Assert
         Assert.Equal(["created, in the outbox: 1", "saving"], beforeSaved);
         Assert.Equal([.. beforeSaved, Crashed], events);
-        Assert.NotEqual(caller, saver); // A slow disk must not block the thread of the monitoring.
+        Assert.False(isCallerBlocked); // A slow disk must not block the thread of the monitoring.
     }
 
     // [E]RROR: Alerts are more important than saving them. If it fails or takes longer than 10 seconds, they are sent nevertheless.
@@ -808,14 +827,9 @@ public class PairAlertsTests
         // Act
         sut.Resend([new UnsentEmail(Crashed, "", _time.Start + TimeSpan.FromHours(hoursInTheFuture))]);
         clock.Change = TimeSpan.FromDays(60);
-        await Wait.UntilAsync(() =>
-        {
-            _time.Advance(TimeSpan.FromMinutes(5));
-            return sut.PendingEmails.IsCompleted;
-        });
 
         // Assert
-        Assert.InRange(_time.GetUtcNow() - _time.Start, TimeSpan.FromHours(24), TimeSpan.FromHours(24.5));
+        Assert.Equal(TimeSpan.FromHours(24), await GetTimeUntilWardenGivesUpAsync(sut));
     }
 
     // [B]OUNDARY: If an old email still cannot be sent, Warden gives up after 24 hours in total
@@ -828,14 +842,9 @@ public class PairAlertsTests
 
         // Act
         sut.Resend([new UnsentEmail(Crashed, "", _time.Start - TimeSpan.FromHours(23))]);
-        await Wait.UntilAsync(() =>
-        {
-            _time.Advance(TimeSpan.FromMinutes(1));
-            return sut.PendingEmails.IsCompleted;
-        });
 
         // Assert
-        Assert.InRange(_time.GetUtcNow() - _time.Start, TimeSpan.FromHours(1), TimeSpan.FromHours(1.5));
+        Assert.Equal(TimeSpan.FromHours(1), await GetTimeUntilWardenGivesUpAsync(sut));
         Assert.Contains("It will not be sent again.", _logger.Entries.Last().Message);
         Assert.Empty(_outbox.UnsentEmails);
     }

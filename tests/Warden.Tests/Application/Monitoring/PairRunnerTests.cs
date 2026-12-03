@@ -402,7 +402,8 @@ public class PairRunnerTests : MonitoringTests
     [InlineData(100, new double[] { 0, 130, 160, 190 })]
     public async Task RunAsync_WaitsForTheWholeInterval_AfterAFailover(int failoverSeconds, double[] expected)
     {
-        // Arrange: Stopping the main service takes a while
+        // Arrange: Stopping the main service takes a while. The email is sent by another thread that also uses the clock. If the clock
+        // moved in the meantime, the loop could continue in that thread. The handler therefore waits until the email has been sent.
         SynchronizationContext.SetSynchronizationContext(null);
         var checks = new List<double>();
         var mainMock = new Mock<IMonitorTarget>();
@@ -414,9 +415,11 @@ public class PairRunnerTests : MonitoringTests
         });
         UseTargets(mainMock.Object, new FakeMonitorTarget(HealthStatus.Stopped));
         (_pair.HealthCheckIntervalSeconds, _pair.FailureThreshold, _pair.AutomaticRecovery) = (30, 1, false);
+        var runner = CreateFactory(_time).Create(_pair);
+        _pairManager.Get("TestPair")!.On<PairAlert>(_ => SpinWait.SpinUntil(() => !_subjects.IsEmpty, TimeSpan.FromSeconds(5)));
 
         // Act
-        _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);
+        _ = runner.RunAsync(_stopping.Token);
         for (var second = 0; checks.Count < expected.Length && second < 300; second++)
             _time.Advance(TimeSpan.FromSeconds(1));
 

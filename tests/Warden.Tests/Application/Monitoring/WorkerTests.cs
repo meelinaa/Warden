@@ -81,17 +81,23 @@ public class WorkerTests : MonitoringTests
     public async Task ExecuteAsync_MonitorsOtherPairs_WhileOneBlocksItsThread()
     {
         // Arrange
+        using var isBlocked = new ManualResetEventSlim();
         using var mayContinue = new ManualResetEventSlim();
+        void Block()
+        {
+            isBlocked.Set();
+            mayContinue.Wait(TimeSpan.FromSeconds(20));
+        }
+
         var blockingPair = CreateOtherPair();
         _settings.MonitorPairs.Insert(0, blockingPair);
-        _targetFactoryMock.Setup(f => f.Create(blockingPair.Main))
-            .Returns(new FakeMonitorTarget(HealthStatus.Running) { OnCheck = () => mayContinue.Wait(TimeSpan.FromSeconds(20)) });
+        _targetFactoryMock.Setup(f => f.Create(blockingPair.Main)).Returns(new FakeMonitorTarget(HealthStatus.Running) { OnCheck = Block });
         _targetFactoryMock.Setup(f => f.Create(blockingPair.Fallback)).Returns(new NoOpMonitor());
         UseTargets(new FakeMonitorTarget(HealthStatus.Running), new NoOpMonitor());
 
         // Act
         await _sut.StartAsync(CancellationToken.None);
-        await Wait.UntilAsync(() => Snapshot?.LastCheckedAt is not null);
+        await Wait.UntilAsync(() => isBlocked.IsSet && Snapshot?.LastCheckedAt is not null);
         var blockedSnapshot = _pairManager.Get("OtherPair")?.Snapshot;
         mayContinue.Set();
         await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));

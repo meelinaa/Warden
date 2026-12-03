@@ -14,6 +14,22 @@ namespace Warden.IntegrationTests;
 /// </summary>
 public class ConfigurationTests
 {
+    /// <summary>
+    /// Returns the error that prevents the start, or null if the host starts. If it fails very quickly, WebApplicationFactory
+    /// sometimes only finds a host that has already been disposed. The real error is then lost, so the start is repeated.
+    /// </summary>
+    private static Exception? GetStartError(Action<IWebHostBuilder> configure)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var baseFactory = new WardenApplicationFactory();
+            using var factory = baseFactory.WithWebHostBuilder(configure);
+            var error = Record.Exception(() => factory.CreateClient());
+            if (error is not ObjectDisposedException || attempt == 10)
+                return error;
+        }
+    }
+
     // [R]IGHT: The example configuration that is delivered with Warden is valid. It is only checked here, not used.
     [Fact]
     public void DeliveredConfiguration_IsValid()
@@ -114,9 +130,8 @@ public class ConfigurationTests
     [Fact]
     public void Host_OnlyAcceptsWindowsServices_OnWindows()
     {
-        // Arrange
-        using var baseFactory = new WardenApplicationFactory();
-        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        // Act
+        var error = GetStartError(builder => builder.ConfigureTestServices(services =>
         {
             services.Remove(services.Single(service => service.ImplementationType == typeof(Worker)));
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig
@@ -126,9 +141,6 @@ public class ConfigurationTests
                 Fallback = new MonitorTargetConfig { Type = "None" }
             }));
         }));
-
-        // Act
-        var error = Record.Exception(() => factory.CreateClient());
 
         // Assert
         if (OperatingSystem.IsWindows())
@@ -141,16 +153,12 @@ public class ConfigurationTests
     [Fact]
     public void Host_DoesNotStart_WhenSettingsAreInvalid()
     {
-        // Arrange
-        using var baseFactory = new WardenApplicationFactory();
-        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        // Act
+        var error = GetStartError(builder => builder.ConfigureTestServices(services =>
             services.PostConfigure<MonitorSettings>(settings => settings.MonitorPairs.Add(new MonitorPairConfig { Name = "Broken" }))));
 
-        // Act
-        var ex = Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
-
         // Assert
-        Assert.Contains("Pair 'Broken', Main: The type '' is unknown", ex.Message);
+        Assert.Contains("Pair 'Broken', Main: The type '' is unknown", Assert.IsType<OptionsValidationException>(error).Message);
     }
 
     // [E]RROR: A typo in a setting would have no effect. A value that cannot be read would even remove the whole pair without a message.
@@ -162,14 +170,10 @@ public class ConfigurationTests
     [InlineData("MonitorSettings:Smtp:Security", "Ssl", "'Ssl'")]
     public void Host_DoesNotStart_WhenSettingCannotBeRead(string key, string value, string expectedText)
     {
-        // Arrange
-        using var baseFactory = new WardenApplicationFactory();
-        using var factory = baseFactory.WithWebHostBuilder(builder => builder.UseSetting(key, value));
-
         // Act
-        var ex = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        var error = GetStartError(builder => builder.UseSetting(key, value));
 
         // Assert
-        Assert.Contains(expectedText, ex.ToString());
+        Assert.Contains(expectedText, Assert.IsType<InvalidOperationException>(error).ToString());
     }
 }
