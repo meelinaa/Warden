@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
@@ -275,6 +276,38 @@ public sealed partial class DashboardTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, withoutToken.StatusCode);
         Assert.Equal((HttpStatusCode.Redirect, "/"), (withToken.StatusCode, withToken.Headers.Location?.OriginalString));
         Assert.Equal(HttpStatusCode.Redirect, addPage.StatusCode);
+    }
+
+    // [R]IGHT: The title in the head is interactive like the pages that set it. Otherwise Blazor writes a warning with every page view,
+    // and the title cannot change while the page is open. Only the sign-in is static, because only a normal request can set its cookie.
+    [Fact]
+    public async Task Pages_AreInteractiveWithTheirTitle_WithoutWarnings()
+    {
+        // Arrange
+        var log = new WarningLog();
+        using var factory = CreateFactory(builder => builder.ConfigureServices(services => services.AddSingleton<ILoggerProvider>(log)));
+        using var client = CreateClient(factory);
+        await factory.Services.GetRequiredService<PairCatalog>().AddAsync(new MonitorPairConfig
+        {
+            Name = "Shop",
+            Main = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://localhost" },
+            Fallback = new MonitorTargetConfig { Type = "None" }
+        }, "test");
+        await SignInAsync(client, Password);
+
+        // Act
+        var heads = new Dictionary<string, string>();
+        foreach (var page in new[] { "/", "/pair?name=Shop", "/add", "/login" })
+        {
+            var html = await client.GetStringAsync(page);
+            heads[page] = html[..html.IndexOf("</head>", StringComparison.Ordinal)];
+        }
+
+        // Assert
+        Assert.DoesNotContain(log.Entries, entry => entry.Category.StartsWith("Microsoft.AspNetCore.Components", StringComparison.Ordinal));
+        Assert.All(new[] { "/", "/pair?name=Shop", "/add" }, page => Assert.Contains("<!--Blazor:{\"type\":\"server\"", heads[page]));
+        Assert.DoesNotContain("<!--Blazor:", heads["/login"]);
+        Assert.Contains("<title>Shop · Warden</title>", heads["/pair?name=Shop"]);
     }
 
     // [E]RROR: Half a login or the password itself in the settings is a mistake, so Warden does not start

@@ -14,6 +14,7 @@
                 </Authorized>
             </AuthorizeView>
         </nav>
+        @* The render mode keeps it live on the static sign-in page. On the other pages, it is interactive anyway. *@
         <WardenHealth @rendermode="InteractiveServer" />
         <AuthorizeView>
             <Authorized>

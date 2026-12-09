@@ -624,6 +624,7 @@ Example response of the history:
 - Blazor with interactive server rendering: The pages run in Warden and only send changes to the browser. They read the same objects as the API, so there is no second copy of the state.
 - The runners notify a `StatusFeed` after every check and every change of a state. Notifying never waits, so a slow browser cannot delay a failover. The pages also update themselves every second, so times like "3 s ago" stay current.
 - The first answer already contains all pairs (prerendering), so the page shows them before the connection to the browser is open.
+- The whole dashboard is interactive, also the title in the head, because a page and the title that it sets need the same render mode. Only the sign-in is static, because only a normal request can set its cookie.
 
 **Pairs in their own file**
 - The dashboard has to change the list of pairs. `appsettings.json` belongs to the administrators, so Warden does not rewrite it. The pairs are in `data/pairs.json`, in the format of `MonitorPairs`.
