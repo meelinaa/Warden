@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <base href="/" />
     <ResourcePreloader />
+    @* The shield of the logo. Browsers without SVG icons take favicon.ico, which shows the same shield. *@
+    <link rel="icon" href="@Assets["favicon.ico"]" sizes="16x16 32x32 48x48" />
+    <link rel="icon" href="@Assets["favicon.svg"]" type="image/svg+xml" />
     <link rel="stylesheet" href="@Assets["dashboard.css"]" />
     <HeadOutlet @rendermode="PageRenderMode" />
 </head>

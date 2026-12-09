@@ -34,6 +34,9 @@ public sealed partial class DashboardTests : IDisposable
     [GeneratedRegex("name=\"__RequestVerificationToken\" value=\"([^\"]+)\"")]
     private static partial Regex TokenPattern();
 
+    [GeneratedRegex("<link rel=\"icon\" href=\"([^\"]+)\"")]
+    private static partial Regex IconPattern();
+
     private WebApplicationFactory<Program> CreateFactory(Action<IWebHostBuilder>? configure = null)
         => new WardenApplicationFactory { DataFolder = _folder }.WithWebHostBuilder(builder =>
         {
@@ -118,6 +121,7 @@ public sealed partial class DashboardTests : IDisposable
     [Theory]
     [InlineData("/dashboard.css", "text/css")]
     [InlineData("/_framework/blazor.web.js", "text/javascript")]
+    [InlineData("/favicon.ico", "image/x-icon")] // Some programs ask for it without reading the page
     public async Task Get_DeliversFiles(string path, string contentType)
     {
         // Arrange
@@ -129,6 +133,31 @@ public sealed partial class DashboardTests : IDisposable
 
         // Assert
         Assert.Equal((HttpStatusCode.OK, contentType), (response.StatusCode, response.Content.Headers.ContentType?.MediaType));
+    }
+
+    // [C]ROSS-CHECK: Every page names its icons, also the static sign-in, and Warden delivers them.
+    // Without an icon, the browser asks for /favicon.ico anyway and reports the 404 in its console.
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/login")]
+    public async Task Page_NamesIcons_ThatAreDelivered(string page)
+    {
+        // Arrange
+        using var factory = CreateFactory();
+        using var client = CreateClient(factory);
+        var html = await client.GetStringAsync(page);
+
+        // Act
+        var types = new List<string?>();
+        foreach (Match link in IconPattern().Matches(html))
+        {
+            var response = await client.GetAsync("/" + link.Groups[1].Value);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            types.Add(response.Content.Headers.ContentType?.MediaType);
+        }
+
+        // Assert
+        Assert.Equal(["image/x-icon", "image/svg+xml"], types);
     }
 
     // [R]IGHT: Behind a reverse proxy with HTTPS on the same computer, redirects lead to the address of the proxy, and the cookie is only
