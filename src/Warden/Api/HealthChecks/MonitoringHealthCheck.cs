@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Options;
 using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 using Warden.Domain.StateMachine;
@@ -10,7 +9,7 @@ namespace Warden.Api.HealthChecks;
 /// Checks whether Warden really monitors all configured pairs.
 /// A service that is down does not matter here, because this is not a problem of Warden itself.
 /// </summary>
-public class MonitoringHealthCheck(PairManager pairManager, IOptions<MonitorSettings> options, TimeProvider timeProvider) : IHealthCheck
+public class MonitoringHealthCheck(PairManager pairManager, PairCatalog catalog, TimeProvider timeProvider) : IHealthCheck
 {
     /// <summary>
     /// How long a check may be overdue. It has to wait while Warden starts and stops services, which can take some minutes.
@@ -20,7 +19,7 @@ public class MonitoringHealthCheck(PairManager pairManager, IOptions<MonitorSett
     /// <inheritdoc/>
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
-        List<MonitorPairConfig> pairs = options.Value.MonitorPairs;
+        IReadOnlyList<MonitorPairConfig> pairs = catalog.Pairs;
         string problems = string.Join(" ", pairs.Select(FindProblem).OfType<string>());
 
         if (problems != "")

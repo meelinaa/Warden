@@ -6,13 +6,21 @@ This file lists the important changes for everyone who uses Warden. The format f
 
 ### Added
 
+- **Dashboard:** Warden shows all pairs and their states live in the browser, at the address of its API. Each pair has a page with its settings and its history.
+- **Sketch of the states:** The overview shows when a pair goes from one state to another, and what Warden does then.
+- **Timeline of a pair:** Its page shows its past in bars of minutes, hours, days or months. Each bar has the color of its worst problem, and its tooltip says how long the pair was in each state. A click on a bar shows its time in smaller bars.
+- **Emails per pair:** In the dashboard, the emails of a pair can be turned off, or sent to its own recipients instead of `Smtp:ToEmail` (`SendEmails`, `EmailRecipients`). The recipients are in To or in Bcc (`EmailRecipientField`). A change also applies to emails that are still waiting. If the mail server finally rejects one of several addresses, the others still get the email.
+- **Pairs can be added and removed while Warden is running,** in the dashboard and without a restart. They are saved in `data/pairs.json`. At the first start, Warden takes over the pairs from `appsettings.json`.
+- **Login of the dashboard:** Only a signed-in user can change the pairs. The settings only contain a hash of the password. `.\scripts\warden.ps1 password` sets up the login.
+- **Reverse proxy:** Warden uses the headers `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` of a proxy on the same computer, so HTTPS and redirects work behind it.
 - **Automatic recovery:** After a failover, Warden starts the main service again and returns to it once it is stable. The pauses between failed attempts grow. This can be turned off for each pair (`AutomaticRecovery`).
 - **Monitoring of the fallback:** If the active fallback fails or hangs, Warden restarts it and sends an email. If both services are running, Warden stops the fallback.
 - **Maintenance mode:** During maintenance, Warden only checks the services. It is controlled with the file `maintenance.txt` and does not need a restart.
+- **Script for daily operation on Windows:** `scripts/warden.ps1` starts and stops Warden, shows the state of every pair, its history and the log, turns the maintenance mode on and off, and sets up the login of the dashboard.
 - **Encrypted emails with a login**, for mail servers outside of your own network
 - **Protection against a flood of emails:** If an alert is repeated often, Warden sends the further ones together in one email.
 - **No lost alerts:** If the mail server is down, Warden keeps trying for 24 hours, even if it is restarted in the meantime.
-- **History:** Warden saves every change of a pair's state with its time and reason. The API returns it with `/api/v1/pairs/{name}/history`, also after a restart.
+- **History:** Warden saves every change of a pair's state with its time and reason. The API returns it with `/api/v1/pairs/{name}/history`, also after a restart. The time in which Warden was stopped, also after a crash, or the pair was removed is a change to `Startup`.
 - **Restart during an outage:** Warden continues an outage or a maintenance after a restart and does not repeat its alerts. If the main service still fails, it repeats the failover, because a restart of the server may have started both services. Before, it began from the start: It sent "MAIN SERVICE CRASHED" again, or "SERVICE RECOVERED" was missing. After a break of more than one hour, it still begins from the start.
 - **Check of the mail server:** When Warden starts and then once a day, it connects and logs in without sending an email. `/health` shows why this fails.
 - **Log files**, also if Warden runs as a Windows service. They show every change of a pair's state.
@@ -35,6 +43,10 @@ This file lists the important changes for everyone who uses Warden. The format f
 - `/health` now returns JSON. Its status code is 503 if a pair is not monitored.
 - The API documentation is only available in development.
 - For local development, Mailpit replaces MailHog on the same ports.
+- The pairs are no longer in `appsettings.json`, but in `data/pairs.json`. The delivered `appsettings.json` contains no example pairs, so a new installation monitors nothing until pairs are added.
+- The API finds a pair regardless of upper and lower case, like everywhere else in Warden.
+- A pair name must not be `*`, begin with `#`, begin or end with a space, or contain `/`, `\` or control characters, because `maintenance.txt` and the API could not use it.
+- Warden checks the connection to the mail server also without pairs, because they can be added at any time.
 
 ### Fixed
 

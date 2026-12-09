@@ -1,3 +1,4 @@
+using Warden.Application.Configuration;
 using Warden.Application.Notifications;
 
 namespace Warden.IntegrationTests;
@@ -7,7 +8,8 @@ namespace Warden.IntegrationTests;
 /// </summary>
 public sealed class FakeEmailNotifier(Exception? error = null) : IEmailNotifier
 {
-    public Task SendAlertAsync(string pairName, string subject, string message) => UseMailServerAsync();
+    public Task SendAlertAsync(string pairName, string subject, string message, IReadOnlyList<string> recipients, EmailRecipientField field)
+        => UseMailServerAsync();
 
     public Task CheckConnectionAsync(CancellationToken ct) => UseMailServerAsync();
 

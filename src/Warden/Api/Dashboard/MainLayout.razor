@@ -1,0 +1,39 @@
+@inherits LayoutComponentBase
+
+<header class="top">
+    <div class="wrap top-row">
+        <a class="brand" href="">
+            <span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5z" /><path class="tick" d="m8.5 12 2.5 2.5 4.5-5" /></svg></span>
+            Warden
+        </a>
+        <nav aria-label="Dashboard">
+            <NavLink href="" Match="NavLinkMatch.All">Pairs</NavLink>
+            <AuthorizeView>
+                <Authorized>
+                    <NavLink href="add">Add pair</NavLink>
+                </Authorized>
+            </AuthorizeView>
+        </nav>
+        <WardenHealth @rendermode="InteractiveServer" />
+        <AuthorizeView>
+            <Authorized>
+                <form method="post" action="logout" class="account">
+                    <AntiforgeryToken />
+                    <span>@context.User.Identity?.Name</span>
+                    <button type="submit" class="link">Sign out</button>
+                </form>
+            </Authorized>
+            <NotAuthorized>
+                <a class="account link" href="login">Sign in</a>
+            </NotAuthorized>
+        </AuthorizeView>
+    </div>
+</header>
+
+<main class="wrap">
+    @Body
+</main>
+
+<footer class="wrap foot">
+    The same data as JSON: <a href="api/v1/pairs">/api/v1/pairs</a> · Health of Warden: <a href="health">/health</a>
+</footer>

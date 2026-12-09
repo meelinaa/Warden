@@ -37,9 +37,26 @@ public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> log
     private long _savedAt;
 
     /// <summary>
-    /// The names of all pairs from before the restart. Some of them may no longer be configured.
+    /// Returns when the state was last saved before the restart, if Warden monitored the pair then. Until this time, it certainly checked
+    /// the pair. Null if it did not monitor the pair, or if nothing was saved.
     /// </summary>
-    public IReadOnlyCollection<string> LastPairNames => _lastPairs.Keys;
+    public DateTimeOffset? GetLastSavedAt(string pairName)
+    {
+        lock (_lock)
+            return _lastPairs.GetValueOrDefault(pairName)?.Checkpoint is null ? null : _lastSavedAt;
+    }
+
+    /// <summary>
+    /// The names of all pairs from before the restart that have not been forgotten. Some of them may no longer be configured.
+    /// </summary>
+    public IReadOnlyList<string> LastPairNames
+    {
+        get
+        {
+            lock (_lock)
+                return [.. _lastPairs.Keys];
+        }
+    }
 
     /// <summary>
     /// Loads the state from before the restart. Has to be called before all other methods.
@@ -68,12 +85,34 @@ public sealed class Checkpoints(ICheckpointStore store, ILogger<Checkpoints> log
     /// If the clock was set back in the meantime, the break seems to be negative. Then, its real length is unknown.
     /// </summary>
     public PairCheckpoint? GetLast(string pairName)
-        => (timeProvider.GetUtcNow() - _lastSavedAt)?.Duration() <= MaxBreak ? _lastPairs.GetValueOrDefault(pairName)?.Checkpoint : null;
+    {
+        if (!((timeProvider.GetUtcNow() - _lastSavedAt)?.Duration() <= MaxBreak))
+            return null;
+
+        lock (_lock)
+            return _lastPairs.GetValueOrDefault(pairName)?.Checkpoint;
+    }
 
     /// <summary>
     /// Returns the emails that had not been sent before the restart. They are also needed after a long break.
     /// </summary>
-    public IReadOnlyList<UnsentEmail> GetLastUnsentEmails(string pairName) => _lastPairs.GetValueOrDefault(pairName)?.UnsentEmails ?? [];
+    public IReadOnlyList<UnsentEmail> GetLastUnsentEmails(string pairName)
+    {
+        lock (_lock)
+            return _lastPairs.GetValueOrDefault(pairName)?.UnsentEmails ?? [];
+    }
+
+    /// <summary>
+    /// Forgets the state of a pair that is no longer monitored, for example because it has been removed. If it is added again,
+    /// it begins from the start, and its old emails are not sent a second time. Unsent emails are kept until they have been sent.
+    /// </summary>
+    public void Forget(string pairName)
+    {
+        lock (_lock)
+            _lastPairs.Remove(pairName);
+
+        Update(pairName, pair => pair with { Checkpoint = null });
+    }
 
     /// <summary>
     /// Updates the state of a pair. If there is a new email that belongs to it, the email has to be updated first.

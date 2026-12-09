@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Warden.Api.HealthChecks;
 using Warden.Application.Configuration;
@@ -14,14 +13,14 @@ namespace Warden.Tests.Api.HealthChecks;
 
 public class MonitoringHealthCheckTests
 {
-    private readonly MonitorSettings _settings = new();
+    private readonly List<MonitorPairConfig> _pairs = [];
     private readonly PairManager _pairManager = new();
     private readonly FakeTimeProvider _time = new();
 
     /// <summary>
     /// Configures a pair that is checked every 60 seconds.
     /// </summary>
-    private void Configure(string name) => _settings.MonitorPairs.Add(new MonitorPairConfig { Name = name, HealthCheckIntervalSeconds = 60 });
+    private void Configure(string name) => _pairs.Add(TestPairs.Ping(name, intervalSeconds: 60));
 
     private PairStateMachine Register(string name, HealthStatus mainStatus = HealthStatus.Running)
     {
@@ -30,8 +29,8 @@ public class MonitoringHealthCheckTests
         return machine;
     }
 
-    private Task<HealthCheckResult> CheckAsync()
-        => new MonitoringHealthCheck(_pairManager, Options.Create(_settings), _time).CheckHealthAsync(new HealthCheckContext());
+    private async Task<HealthCheckResult> CheckAsync()
+        => await new MonitoringHealthCheck(_pairManager, await TestPairs.CreateCatalogAsync(_pairs), _time).CheckHealthAsync(new HealthCheckContext());
 
     // [R]IGHT: All pairs are monitored. A service that is down is not a problem of Warden itself.
     [Theory]

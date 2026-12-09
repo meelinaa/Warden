@@ -11,22 +11,38 @@ public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<Monitor
 {
     private const int MaxIntervalSeconds = 24 * 60 * 60;
 
+    /// <summary>
+    /// How many addresses may receive the alerts of a pair. Every email goes to all of them at once.
+    /// </summary>
+    public const int MaxEmailRecipients = 20;
+
+    /// <summary>
+    /// The symbols that an address may contain before the @, besides letters, digits and single dots.
+    /// </summary>
+    private const string AddressSymbols = "!#$%&'*+/=?^_`{|}~-";
+
     /// <inheritdoc/>
+    /// <remarks>
+    /// The pairs in appsettings.json are only used once, when there are no saved pairs yet. They are checked nevertheless,
+    /// so a mistake there is never hidden.
+    /// </remarks>
     public ValidateOptionsResult Validate(string? name, MonitorSettings settings)
     {
-        List<MonitorPairConfig> pairs = settings.MonitorPairs;
-        List<string> errors =
-        [
-            .. CheckGeneralSettings(settings),
-            .. pairs.SelectMany((pair, index) => CheckPair(pair, index, isWindows)),
-            .. FindDuplicateNames(pairs),
-            // Windows ignores the case of service names, but Docker distinguishes the case of container names.
-            .. FindDuplicateTargets(pairs, MonitorTargetType.WindowsService, target => target.ServiceName, StringComparer.OrdinalIgnoreCase),
-            .. FindDuplicateTargets(pairs, MonitorTargetType.Docker, target => target.ContainerName, StringComparer.Ordinal)
-        ];
-
+        List<string> errors = [.. CheckGeneralSettings(settings), .. ValidatePairs(settings.MonitorPairs)];
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
+
+    /// <summary>
+    /// Checks a complete list of pairs, for example before a new pair is added. Returns all mistakes, or nothing if the list is valid.
+    /// </summary>
+    public IReadOnlyList<string> ValidatePairs(IReadOnlyList<MonitorPairConfig> pairs) =>
+    [
+        .. pairs.SelectMany((pair, index) => CheckPair(pair, index, isWindows)),
+        .. FindDuplicateNames(pairs),
+        // Windows ignores the case of service names, but Docker distinguishes the case of container names.
+        .. FindDuplicateTargets(pairs, MonitorTargetType.WindowsService, target => target.ServiceName, StringComparer.OrdinalIgnoreCase),
+        .. FindDuplicateTargets(pairs, MonitorTargetType.Docker, target => target.ContainerName, StringComparer.Ordinal)
+    ];
 
     private static IEnumerable<string> CheckGeneralSettings(MonitorSettings settings)
     {
@@ -62,6 +78,9 @@ public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<Monitor
 
         if (string.IsNullOrWhiteSpace(pair.Name))
             yield return $"{label}: Name is missing.";
+        else if (!IsUsableName(pair.Name))
+            yield return $"{label}: The name must not be *, begin with #, begin or end with a space, or contain /, \\ or control characters. "
+                + "Otherwise, maintenance.txt and the addresses of the API could not use it.";
 
         if (pair.HealthCheckIntervalSeconds is < 1 or > MaxIntervalSeconds)
             yield return $"{label}: HealthCheckIntervalSeconds must be between 1 and {MaxIntervalSeconds}, not {pair.HealthCheckIntervalSeconds}.";
@@ -76,11 +95,40 @@ public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<Monitor
         foreach ((string setting, int value) in positiveSettings.Where(entry => entry.Value < 1))
             yield return $"{label}: {setting} must be at least 1, not {value}.";
 
+        foreach (string error in CheckEmailRecipients(pair.EmailRecipients, label))
+            yield return error;
+
+        // A number in appsettings.json becomes a value of the enum, even if there is none with this number.
+        if (!Enum.IsDefined(pair.EmailRecipientField))
+            yield return $"{label}: EmailRecipientField must be To or Bcc, not {pair.EmailRecipientField}.";
+
         if (pair.Main.GetTargetType() == MonitorTargetType.None)
             yield return $"{label}, Main: The type None is only allowed for the fallback.";
 
         foreach (string error in CheckTarget(pair.Main, $"{label}, Main", isWindows).Concat(CheckTarget(pair.Fallback, $"{label}, Fallback", isWindows)))
             yield return error;
+    }
+
+    /// <summary>
+    /// The list can also come from a file, so it may contain empty addresses or null.
+    /// </summary>
+    private static IEnumerable<string> CheckEmailRecipients(List<string>? recipients, string label)
+    {
+        if (recipients is null)
+        {
+            yield return $"{label}: EmailRecipients is missing. Use [] for Smtp:ToEmail.";
+            yield break;
+        }
+
+        if (recipients.Count > MaxEmailRecipients)
+            yield return $"{label}: EmailRecipients may contain at most {MaxEmailRecipients} addresses, not {recipients.Count}.";
+
+        foreach (string? recipient in recipients.Where(recipient => !IsEmailAddress(recipient)))
+            yield return $"{label}: EmailRecipients: '{recipient}' is not a valid email address.";
+
+        foreach (string duplicate in recipients.Where(IsEmailAddress).GroupBy(recipient => recipient, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key))
+            yield return $"{label}: EmailRecipients: '{duplicate}' is listed more than once.";
     }
 
     private static IEnumerable<string> CheckTarget(MonitorTargetConfig target, string label, bool isWindows)
@@ -135,12 +183,32 @@ public class MonitorSettingsValidator(bool isWindows) : IValidateOptions<Monitor
     private static string GetLabel(MonitorPairConfig pair, int index)
         => string.IsNullOrWhiteSpace(pair.Name) ? $"Pair number {index + 1}" : $"Pair '{pair.Name}'";
 
+    /// <summary>
+    /// In maintenance.txt, * stands for all pairs, # begins a comment, and spaces at the ends of a line are removed.
+    /// The API and the dashboard use the name in their addresses.
+    /// </summary>
+    private static bool IsUsableName(string name)
+        => name != "*" && !name.StartsWith('#') && name.Trim() == name && !name.Any(character => character is '/' or '\\' || char.IsControl(character));
+
     private static bool IsHttpUrl(string url)
         => Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
     /// <summary>
-    /// Returns true for a single address without a display name.
+    /// Returns true for a single address without a display name. Before the @, there are letters, digits and the symbols of addresses,
+    /// with single dots between them. After it, there are names of letters, digits and hyphens, separated by dots. MailAddress alone also
+    /// accepts "john.@example.com", which MimeKit cannot read, so no email would reach anybody.
     /// </summary>
-    private static bool IsEmailAddress(string? address)
-        => MailAddress.TryCreate(address, out MailAddress? parsed) && parsed.Address == address;
+    public static bool IsEmailAddress(string? address)
+    {
+        if (!MailAddress.TryCreate(address, out MailAddress? parsed) || parsed.Address != address)
+            return false;
+
+        string text = parsed.Address;
+        int at = text.LastIndexOf('@');
+        bool isLocalPart = text[..at].Split('.').All(atom => atom.Length > 0
+            && atom.All(character => char.IsLetterOrDigit(character) || AddressSymbols.Contains(character)));
+        bool isDomain = text[(at + 1)..].Split('.').All(label => label.Length > 0 && label[0] != '-' && label[^1] != '-'
+            && label.All(character => char.IsLetterOrDigit(character) || character == '-'));
+        return isLocalPart && isDomain;
+    }
 }

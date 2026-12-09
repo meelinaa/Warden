@@ -60,7 +60,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+        await sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
 
         // Assert
         VerifyConnectionAttempts(1);
@@ -89,7 +89,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+        await sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
 
         // Assert
         _clientMock.Verify(c => c.ConnectAsync("localhost", 1025, expected, It.IsAny<CancellationToken>()), Times.Once);
@@ -107,7 +107,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+        await sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
 
         // Assert
         Assert.Equal(isConfigured, _clientMock.Object.CheckCertificateRevocation);
@@ -124,15 +124,17 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act & Assert
-        var error = await Assert.ThrowsAsync<EmailRejectedException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        var error = await Assert.ThrowsAsync<EmailRejectedException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To));
         Assert.Equal("The mail server has rejected the email: spam", error.Message);
         VerifyConnectionAttempts(1);
     }
 
-    // [I]NVERSE: A temporary problem (4xx) or an unknown recipient affects all emails, so it is worth trying again later
+    // [I]NVERSE: A temporary problem (4xx) or rejected recipients affect all emails of the pair. A corrected address helps the next attempt,
+    // so it is worth trying again later.
     [Theory]
     [InlineData(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.InsufficientStorage)]
     [InlineData(SmtpErrorCode.MessageNotAccepted, (SmtpStatusCode)499)]
+    [InlineData(SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxBusy)]
     [InlineData(SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxUnavailable)]
     public async Task SendAlertAsync_ThrowsOriginalError_WhenEmailMayBeAcceptedLater(SmtpErrorCode errorCode, SmtpStatusCode statusCode)
     {
@@ -142,7 +144,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act & Assert
-        await Assert.ThrowsAsync<SmtpCommandException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        await Assert.ThrowsAsync<SmtpCommandException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To));
         VerifyConnectionAttempts(4);
     }
 
@@ -158,7 +160,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act & Assert
-        await Assert.ThrowsAsync<AuthenticationException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        await Assert.ThrowsAsync<AuthenticationException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To));
         VerifyConnectionAttempts(1);
         Assert.Empty(_sentMessages);
     }
@@ -173,7 +175,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+        await sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
 
         // Assert
         Assert.Single(_sentMessages);
@@ -200,7 +202,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier(time);
 
         // Act & Assert
-        var sending = onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
+        var sending = onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
         time.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
         Assert.Empty(_logger.Entries);
 
@@ -222,7 +224,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act
-        await sut.SendAlertAsync("TestPair", "Subject", "Body");
+        await sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
 
         // Assert
         VerifyConnectionAttempts(failures + 1);
@@ -238,7 +240,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier();
 
         // Act & Assert
-        await Assert.ThrowsAsync<IOException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body"));
+        await Assert.ThrowsAsync<IOException>(() => sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To));
         VerifyConnectionAttempts(4);
         Assert.Empty(_sentMessages);
 
@@ -339,7 +341,7 @@ public class SmtpEmailNotifierTests
         var sut = CreateNotifier(time);
 
         // Act
-        var sending = sut.SendAlertAsync("TestPair", "Subject", "Body");
+        var sending = sut.SendAlertAsync("TestPair", "Subject", "Body", [], EmailRecipientField.To);
         for (var i = 0; i < 100 && !sending.IsCompleted; i++)
             time.Advance(TimeSpan.FromSeconds(0.5));
 

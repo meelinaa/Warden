@@ -6,6 +6,7 @@ namespace Warden.Application.Notifications;
 /// <summary>
 /// Checks the connection to the mail server when Warden starts and then once a day, without sending an email.
 /// Otherwise, a wrong setting or an expired password would only be noticed when an alert cannot be sent.
+/// This also applies without pairs, because they can be added in the dashboard at any time.
 /// </summary>
 public class EmailCheck(IEmailNotifier emailNotifier, IOptions<MonitorSettings> options, ILogger<EmailCheck> logger, TimeProvider timeProvider) : BackgroundService
 {
@@ -23,9 +24,6 @@ public class EmailCheck(IEmailNotifier emailNotifier, IOptions<MonitorSettings> 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (options.Value.MonitorPairs.Count == 0)
-            return; // Without pairs, there are no alerts.
-
         int failures = 0;
         while (true) // The host ends this with the token when Warden is stopped.
         {

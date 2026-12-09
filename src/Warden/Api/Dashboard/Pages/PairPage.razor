@@ -1,0 +1,168 @@
+@page "/pair"
+@rendermode InteractiveServer
+@inherits LiveComponent
+@inject PairCatalog Catalog
+@inject PairManager PairManager
+@inject Warden.Application.Storage.PairHistory History
+@inject AuthenticationStateProvider Authentication
+@inject DashboardLogin Login
+
+@{
+    PairView? pair = Name is null ? null : PairView.Find(Name, Catalog, PairManager);
+    DateTimeOffset now = Time.GetUtcNow();
+}
+
+<PageTitle>@(pair?.Name ?? "Pair") · Warden</PageTitle>
+
+@if (pair is null)
+{
+    @if (_removedPair is not null)
+    {
+        <h1>@_removedPair has been removed</h1>
+        <p class="lead">Warden no longer monitors this pair, and it neither starts nor stops its services any more.</p>
+    }
+    else
+    {
+        <h1>Pair not found</h1>
+        <p class="lead">There is no pair "@Name".</p>
+    }
+    <p><a class="button" href="">Back to all pairs</a></p>
+}
+else
+{
+    PairSnapshot? snapshot = pair.Snapshot;
+    MonitorPairConfig config = pair.Config;
+    bool hasFallback = config.Fallback.GetTargetType() != MonitorTargetType.None;
+
+    <div class="page-head">
+        <div>
+            <p class="crumb"><a href="">Pairs</a> /</p>
+            <h1>@pair.Name</h1>
+            @if (snapshot is not null)
+            {
+                <p class="lead"><StateBadge State="snapshot.State" /> for @Display.Duration(now - snapshot.StateChangedAt), since @Display.LocalTime(snapshot.StateChangedAt, Time)</p>
+            }
+            else
+            {
+                <p class="lead"><span class="state state-none">Not monitored</span> Warden does not monitor this pair. The log says why.</p>
+            }
+        </div>
+    </div>
+
+    <StatePath Current="snapshot?.State" />
+    @if (snapshot is not null)
+    {
+        <p class="state-meaning">@StateInfo.Get(snapshot.State).Description</p>
+    }
+
+    IReadOnlyList<Warden.Application.Storage.HistoryEntry> changes = History.GetNewest(pair.Name);
+    <TimelineChart Changes="changes" IsMonitored="snapshot is not null" Now="now" />
+
+    <div class="columns">
+        <section class="panel">
+            <h2>Services</h2>
+            <table class="facts">
+                <tbody>
+                    <tr><th>Main</th><td>@Display.Target(config.Main)</td><td><HealthBadge Status="snapshot?.MainHealth" /></td></tr>
+                    <tr><th>Fallback</th><td>@Display.Target(config.Fallback)</td><td>@if (hasFallback) { <HealthBadge Status="snapshot?.FallbackHealth" /> }</td></tr>
+                </tbody>
+            </table>
+            <p class="checked">Last check: @Display.Ago(snapshot?.LastCheckedAt, now)</p>
+        </section>
+        <section class="panel">
+            <h2>When Warden switches</h2>
+            <dl class="settings">
+                <dt>Check every</dt><dd>@config.HealthCheckIntervalSeconds s</dd>
+                <dt>Failover after</dt><dd>@config.FailureThreshold failed checks in a row</dd>
+                <dt>Stable after</dt><dd>@config.RecoveryThreshold successful checks in a row</dd>
+                <dt>Changing status for</dt><dd>at most @config.PendingTimeoutSeconds s</dd>
+                <dt>Return to main</dt><dd>@(config.AutomaticRecovery ? $"automatically, first after {config.RecoveryDelaySeconds} s" : "only by hand")</dd>
+            </dl>
+        </section>
+        <EmailAlerts Pair="config" />
+    </div>
+
+    <section class="history-section">
+        <h2>History</h2>
+        @if (changes.Count == 0)
+        {
+            <p class="hint">No changes of the state yet.</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="history">
+                    <thead><tr><th>Time</th><th>Change</th><th>Reason</th></tr></thead>
+                    <tbody>
+                        @foreach (Warden.Application.Storage.HistoryEntry entry in changes.Take(MaxHistoryEntries))
+                        {
+                            <tr>
+                                <td class="time">@Display.LocalTime(entry.Time, Time)</td>
+                                <td class="change"><StateBadge State="entry.From" /> → <StateBadge State="entry.To" /></td>
+                                <td>@entry.Reason</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="hint">The newest @MaxHistoryEntries changes. All of them: <a href="@($"api/v1/pairs/{Uri.EscapeDataString(pair.Name)}/history?limit={Warden.Application.Storage.PairHistory.MaxEntries}")">API</a></p>
+        }
+    </section>
+
+    <section class="danger">
+        <h2>Remove</h2>
+        <AuthorizeView>
+            <Authorized>
+                @if (pair.IsBeingRemoved)
+                {
+                    <p role="status">Removing… Warden completes a running switch first. This can take some minutes.</p>
+                }
+                else if (_isConfirming)
+                {
+                    <p>Remove <b>@pair.Name</b>? Warden completes a running switch and then stops monitoring this pair.
+                        If it is just returning to the main service, it stops the main service again, so only the fallback keeps running.
+                        Afterwards, Warden neither starts nor stops the services any more.</p>
+                    <button class="button danger" @onclick="RemoveAsync">Remove @pair.Name</button>
+                    <button class="button quiet" @onclick="() => _isConfirming = false">Cancel</button>
+                }
+                else
+                {
+                    <button class="button quiet" @onclick="() => _isConfirming = true">Remove pair…</button>
+                }
+            </Authorized>
+            <NotAuthorized>
+                <SignInHint Action="To remove this pair," />
+            </NotAuthorized>
+        </AuthorizeView>
+        <Errors Messages="_errors" />
+    </section>
+}
+
+@code {
+    private const int MaxHistoryEntries = 50;
+
+    private bool _isConfirming;
+    private string? _removedPair;
+    private IReadOnlyList<string> _errors = [];
+
+    /// <summary>
+    /// The name is in the query, so it may contain any character.
+    /// </summary>
+    [SupplyParameterFromQuery]
+    public string? Name { get; set; }
+
+    private async Task RemoveAsync()
+    {
+        _isConfirming = false;
+        if (await SignedInUser.GetAsync(Authentication, Login) is not { } user)
+        {
+            _errors = ["Your sign-in has expired. Sign in again to remove the pair."];
+            return;
+        }
+
+        string name = Catalog.Find(Name!)?.Name ?? Name!; // As it was entered, not as it is in the address
+        _errors = await Catalog.RemoveAsync(name, user);
+        if (_errors.Count == 0)
+            _removedPair = name;
+    }
+}

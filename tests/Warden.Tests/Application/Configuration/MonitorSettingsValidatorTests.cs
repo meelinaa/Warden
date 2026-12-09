@@ -87,8 +87,85 @@ public class MonitorSettingsValidatorTests
         {
             pair => pair.Fallback.HealthCheckUrl = "ftp://localhost",
             "Pair 'OrderService', Fallback: HealthCheckUrl 'ftp://localhost' is not valid. It must start with http:// or https://."
-        }
+        },
+        { pair => pair.EmailRecipients = ["ops"], "Pair 'OrderService': EmailRecipients: 'ops' is not a valid email address." },
+        { pair => pair.EmailRecipients = ["john.@example.com"], "Pair 'OrderService': EmailRecipients: 'john.@example.com' is not a valid email address." },
+        { pair => pair.EmailRecipients = [""], "Pair 'OrderService': EmailRecipients: '' is not a valid email address." },
+        { pair => pair.EmailRecipients = [null!], "Pair 'OrderService': EmailRecipients: '' is not a valid email address." },
+        { pair => pair.EmailRecipients = ["Ops <ops@example.com>"], "Pair 'OrderService': EmailRecipients: 'Ops <ops@example.com>' is not a valid email address." },
+        { pair => pair.EmailRecipients = ["ops@example.com", "OPS@example.com"], "Pair 'OrderService': EmailRecipients: 'ops@example.com' is listed more than once." },
+        { pair => pair.EmailRecipients = null!, "Pair 'OrderService': EmailRecipients is missing. Use [] for Smtp:ToEmail." },
+        {
+            pair => pair.EmailRecipients = [.. Enumerable.Range(1, 21).Select(number => $"ops{number}@example.com")],
+            "Pair 'OrderService': EmailRecipients may contain at most 20 addresses, not 21."
+        },
+        { pair => pair.EmailRecipientField = (EmailRecipientField)2, "Pair 'OrderService': EmailRecipientField must be To or Bcc, not 2." }
     };
+
+    /// <summary>
+    /// Addresses that are easy to type by mistake, and unusual ones that are still correct.
+    /// </summary>
+    public static TheoryData<string, bool> Addresses => new()
+    {
+        { "ops@example.com", true },
+        { "admin@local", true },
+        { "first.last@sub-domain.example.co.uk", true },
+        { "o'brien+alerts@example.com", true },
+        { "x_y-z@example.com", true },
+        { "jörg@münchen.de", true },
+        { "john.@example.com", false },
+        { ".john@example.com", false },
+        { "jo..hn@example.com", false },
+        { "john@example..com", false },
+        { "john@-example.com", false },
+        { "john@example-.com", false },
+        { "john@.example.com", false },
+        { "\"john doe\"@example.com", false },
+        { "john@[127.0.0.1]", false },
+        { "john doe@example.com", false },
+        { "john@", false },
+        { "@example.com", false }
+    };
+
+    // [E]RROR: The settings only accept addresses that are certainly correct. "john.@example.com" was accepted before,
+    // but no email reached anybody, because MimeKit cannot read it.
+    [Theory]
+    [MemberData(nameof(Addresses))]
+    public void IsEmailAddress_RejectsMisplacedDots(string address, bool expected)
+    {
+        // Act & Assert
+        Assert.Equal(expected, MonitorSettingsValidator.IsEmailAddress(address));
+    }
+
+    // [C]ROSS-CHECK: Every address that the settings accept can be used by MimeKit, which sends the emails
+    [Theory]
+    [MemberData(nameof(Addresses))]
+    public void IsEmailAddress_OnlyAcceptsAddressesThatMimeKitCanRead(string address, bool _)
+    {
+        // Act
+        var isAccepted = MonitorSettingsValidator.IsEmailAddress(address);
+        var canBeRead = MimeKit.MailboxAddress.TryParse(address, out var parsed) && parsed.Address == address;
+
+        // Assert
+        Assert.True(!isAccepted || canBeRead, $"{address} is accepted, but MimeKit cannot read it.");
+    }
+
+    // [B]OUNDARY: Up to 20 own recipients are allowed. Turned off emails need no recipients.
+    [Theory]
+    [InlineData(0, true, EmailRecipientField.To)]
+    [InlineData(20, true, EmailRecipientField.Bcc)]
+    [InlineData(0, false, EmailRecipientField.Bcc)]
+    public void Validate_AcceptsEmailRecipients(int count, bool sendEmails, EmailRecipientField field)
+    {
+        // Arrange
+        var pair = CreatePair();
+        pair.SendEmails = sendEmails;
+        pair.EmailRecipients = [.. Enumerable.Range(1, count).Select(number => $"ops{number}@example.com")];
+        pair.EmailRecipientField = field;
+
+        // Act & Assert
+        Assert.Empty(Validate(pair));
+    }
 
     // [E]RROR: Every mistake in a pair is reported with the pair and the setting
     [Theory]
@@ -334,5 +411,33 @@ public class MonitorSettingsValidatorTests
 
         // Act & Assert
         Assert.Equal(3, Validate(settings).Count());
+    }
+
+    // [E]RROR: In maintenance.txt, * stands for all pairs, # begins a comment and spaces at the ends are removed.
+    // The API and the dashboard use the name in their addresses.
+    [Theory]
+    [InlineData("*")]
+    [InlineData("#Shop")]
+    [InlineData(" Shop")]
+    [InlineData("Shop ")]
+    [InlineData("Shop/EU")]
+    [InlineData(@"Shop\EU")]
+    [InlineData("Shop\tEU")]
+    public void Validate_RejectsNamesThatCannotBeUsed(string name)
+    {
+        // Act
+        var errors = Validate(CreatePair(name));
+
+        // Assert
+        Assert.Contains($"Pair '{name}': The name must not be *, begin with #, begin or end with a space, or contain /, \\ or control characters. "
+            + "Otherwise, maintenance.txt and the addresses of the API could not use it.", errors);
+    }
+
+    // [C]ROSS-CHECK: Spaces, # and * inside a name are no problem
+    [Fact]
+    public void Validate_AcceptsNameWithSpecialCharactersInside()
+    {
+        // Act & Assert
+        Assert.Empty(Validate(CreatePair("Order Service #2 * EU")));
     }
 }

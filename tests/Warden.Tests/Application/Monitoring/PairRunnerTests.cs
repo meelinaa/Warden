@@ -157,7 +157,7 @@ public class PairRunnerTests : MonitoringTests
         // Arrange
         var error = new Exception("SMTP down");
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .ThrowsAsync(error);
         var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
         var machine = await CreateHealthyPairAsync(new FakeMonitorTarget(HealthStatus.Crashed), fallback);
@@ -170,7 +170,7 @@ public class PairRunnerTests : MonitoringTests
         // Assert
         Assert.Equal((PairState.FallbackActive, HealthStatus.Running), (machine.CurrentState, fallback.Status));
         Assert.Contains(_logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("'TestPair' (MAIN SERVICE CRASHED): SMTP down"));
-        _emailNotifierMock.Verify(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        _emailNotifierMock.Verify(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()), Times.Once);
     }
 
     // [R]IGHT: The monitoring loop sends the collected alerts of an unstable service. The cooldown comes from the configuration.
@@ -257,7 +257,7 @@ public class PairRunnerTests : MonitoringTests
     {
         // Arrange: No email is ever sent
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .Returns(new TaskCompletionSource().Task);
         var main = new FakeMonitorTarget(HealthStatus.Crashed);
         UseTargets(main, new FakeMonitorTarget(HealthStatus.Stopped));
@@ -295,7 +295,7 @@ public class PairRunnerTests : MonitoringTests
         var summaryRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var summarySent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .Returns(() => { summaryRequested.TrySetResult(); return summarySent.Task; });
         UseTargets(mainMock.Object, new NoOpMonitor());
         (_pair.FailureThreshold, _pair.RecoveryThreshold) = (1, 1);
@@ -313,7 +313,7 @@ public class PairRunnerTests : MonitoringTests
 
         // Assert
         Assert.False(endedBeforeEmail);
-        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>()), Times.Once);
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", "REPEATED ALERTS", It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()), Times.Once);
     }
 
     // [B]OUNDARY: The next check comes exactly after the configured interval
@@ -468,7 +468,8 @@ public class PairRunnerTests : MonitoringTests
 
     private bool IsIn(PairState state) => Snapshot?.State == state;
 
-    // [R]IGHT: The history contains every change of the state with its time and reason
+    // [R]IGHT: The history contains every change of the state with its time and reason. When Warden is stopped, nobody checks the pair
+    // any more. Like before the first check, the history shows this as Startup.
     [Fact]
     public async Task RunAsync_AddsChangesToHistory()
     {
@@ -480,12 +481,15 @@ public class PairRunnerTests : MonitoringTests
         await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive));
 
         // Assert
+        var changes = History!.GetNewest("TestPair");
         Assert.Equal(
             [
                 new HistoryEntry("TestPair", Snapshot!.StateChangedAt, PairState.Degraded, PairState.FallbackActive, "The main service failed 2 checks in a row (status: Crashed)."),
                 new HistoryEntry("TestPair", _time.Start, PairState.Startup, PairState.Degraded, "The main service failed 1 check (status: Crashed).")
             ],
-            History!.GetNewest("TestPair"));
+            changes.Skip(1));
+        Assert.Equal((PairState.FallbackActive, PairState.Startup, "Warden has been stopped."), (changes[0].From, changes[0].To, changes[0].Reason));
+        Assert.InRange(changes[0].Time, Snapshot.StateChangedAt, _time.GetUtcNow());
         Assert.DoesNotContain(_logger.Entries, e => e.Message.Contains("after the restart")); // It is a new pair.
     }
 
@@ -563,17 +567,18 @@ public class PairRunnerTests : MonitoringTests
         // Assert
         Assert.Equal(["MAIN SERVICE CRASHED", "MAIN SERVICE CRASHED"], _subjects);
         Assert.Equal(
-            ["FallbackActive -> Startup: Warden has been restarted.", "Startup -> Degraded: The main service failed 1 check (status: Stopped)."],
-            History.GetNewest("TestPair").Reverse().Skip(countBefore).Take(2).Select(entry => $"{entry.From} -> {entry.To}: {entry.Reason}"));
+            ["FallbackActive -> Startup: Warden has been stopped.", "Startup -> Degraded: The main service failed 1 check (status: Stopped)."],
+            History.GetNewest("TestPair").Reverse().Skip(countBefore - 1).Take(2).Select(entry => $"{entry.From} -> {entry.To}: {entry.Reason}"));
     }
 
-    // [C]ROSS-CHECK: There is no gap in the history. Every change begins with the state at the end of the one before.
+    // [C]ROSS-CHECK: There is no gap in the history. Every change begins with the state at the end of the one before. If Warden was not
+    // stopped properly, nobody checked the pair from the last save on, so the history shows Startup from then on.
     [Theory]
-    [InlineData(PairState.Healthy, "Healthy -> Startup")]
-    [InlineData(PairState.Recovering, "Recovering -> FallbackActive")]
-    [InlineData(PairState.FallbackActive, null)]
-    [InlineData(PairState.Startup, null)]
-    public async Task RunAsync_ClosesGapInHistory_AfterRestart(PairState lastState, string? expected)
+    [InlineData(PairState.Healthy, "Healthy -> Startup at the last save")]
+    [InlineData(PairState.Recovering, "Recovering -> Startup at the last save, Startup -> FallbackActive at the restart")]
+    [InlineData(PairState.FallbackActive, "FallbackActive -> Startup at the last save, Startup -> FallbackActive at the restart")]
+    [InlineData(PairState.Startup, "")]
+    public async Task RunAsync_ClosesGapInHistory_AfterCrash(PairState lastState, string expected)
     {
         // Arrange
         UseTargets(new FakeMonitorTarget(HealthStatus.StartPending), new FakeMonitorTarget(HealthStatus.Running));
@@ -590,16 +595,93 @@ public class PairRunnerTests : MonitoringTests
         await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt is not null);
 
         // Assert
-        var newEntries = History!.GetNewest("TestPair").SkipLast(1).ToList();
-        if (expected is null)
-        {
-            Assert.Empty(newEntries);
-            return;
-        }
-
-        var entry = Assert.Single(newEntries);
-        Assert.Equal((expected, "Warden has been restarted.", restartedAt), ($"{entry.From} -> {entry.To}", entry.Reason, entry.Time));
+        Assert.Equal(expected, DescribeGap(restartedAt));
     }
+
+    // [B]OUNDARY: The gap never begins before the last change, because Warden was certainly running then. Without a saved state of the pair,
+    // nobody knows when it was last checked, so the gap begins with its last change as well.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RunAsync_BeginsGapAfterCrash_NotBeforeTheLastChange(bool hasSavedState, bool containsPair)
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.StartPending), new FakeMonitorTarget(HealthStatus.Running));
+        _historyStore.Entries.Add(new HistoryEntry("TestPair", _time.Start, PairState.Startup, PairState.Healthy, "Before the restart"));
+        if (hasSavedState)
+        {
+            _checkpointStore.State = new SavedState(_time.Start - TimeSpan.FromMinutes(1), containsPair
+                ? new Dictionary<string, SavedPair> { ["TestPair"] = new(new PairCheckpoint(PairState.Healthy, _time.Start), []) }
+                : new Dictionary<string, SavedPair>());
+        }
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        _time.Advance(TimeSpan.FromMinutes(5));
+
+        // Act
+        await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt is not null);
+
+        // Assert
+        var gap = History!.GetNewest("TestPair").Reverse().Skip(1).First();
+        Assert.Equal(("Healthy -> Startup", _time.Start), ($"{gap.From} -> {gap.To}", gap.Time));
+    }
+
+    // [E]RROR: The time of the last save only counts for a pair that Warden monitored before the restart. Otherwise, for example
+    // after an update from a version without this entry, nobody knows when the pair was last checked, so the gap begins with its last change.
+    [Fact]
+    public async Task RunAsync_BeginsGapWithLastChange_WhenPairWasNotMonitoredBeforeRestart()
+    {
+        // Arrange: The history ends half a year ago. Warden ran until a minute ago, but with another pair.
+        UseTargets(new FakeMonitorTarget(HealthStatus.StartPending), new FakeMonitorTarget(HealthStatus.Running));
+        var lastChange = _time.Start - TimeSpan.FromDays(180);
+        _historyStore.Entries.Add(new HistoryEntry("TestPair", lastChange, PairState.Startup, PairState.Healthy, "Before the restart"));
+        _checkpointStore.State = new SavedState(_time.Start - TimeSpan.FromMinutes(1), new Dictionary<string, SavedPair>
+        {
+            ["OtherPair"] = new(new PairCheckpoint(PairState.Healthy, lastChange), [])
+        });
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+
+        // Act
+        await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt is not null);
+
+        // Assert
+        var gap = History!.GetNewest("TestPair").Reverse().Skip(1).First();
+        Assert.Equal(("Healthy -> Startup", lastChange), ($"{gap.From} -> {gap.To}", gap.Time));
+    }
+
+    // [R]IGHT: After a proper stop, the gap begins with the stop. An outage goes on after the restart, and its new beginning says why.
+    [Fact]
+    public async Task RunAsync_ClosesGapInHistory_AfterProperStop()
+    {
+        // Arrange
+        UseTargets(new FakeMonitorTarget(HealthStatus.Crashed), new FakeMonitorTarget(HealthStatus.Stopped));
+        _pair.AutomaticRecovery = false;
+        await RunUntilAsync(CreateFactory(_time), () => IsIn(PairState.FallbackActive) && !_subjects.IsEmpty);
+        var outageBeganAt = Snapshot!.StateChangedAt;
+        var stoppedAt = _time.GetUtcNow();
+        var factory = await CreateFactoryAfterRestartAsync(_time);
+        _time.Advance(TimeSpan.FromMinutes(10));
+
+        // Act
+        await RunUntilAsync(factory, () => Snapshot?.LastCheckedAt > stoppedAt);
+
+        // Assert
+        var gap = History!.GetNewest("TestPair").Reverse().Where(entry => entry.Reason.StartsWith("Warden has been", StringComparison.Ordinal)).Take(2).ToList();
+        Assert.Equal(
+            [("FallbackActive -> Startup", "Warden has been stopped."), ("Startup -> FallbackActive", "Warden has been restarted.")],
+            gap.Select(entry => ($"{entry.From} -> {entry.To}", entry.Reason)));
+        Assert.InRange(gap[0].Time, outageBeganAt, stoppedAt);
+        Assert.Equal(stoppedAt + TimeSpan.FromMinutes(10), gap[1].Time);
+        Assert.DoesNotContain(History.GetNewest("TestPair"), entry => entry.Reason.StartsWith("Warden did not record its stop", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Describes the entries that close the gap of the restart, in their order. The times are named, so a mistake is easy to read.
+    /// </summary>
+    private string DescribeGap(DateTimeOffset restartedAt) => string.Join(", ", History!.GetNewest("TestPair").Reverse()
+        .Where(entry => entry.Reason is "Warden has been restarted."
+            or "Warden did not record its stop, for example because of a crash. Until this time, it was certainly running.")
+        .Select(entry => $"{entry.From} -> {entry.To} at " + (entry.Time == _time.Start ? "the last save" : entry.Time == restartedAt ? "the restart" : entry.Time.ToString("u"))));
 
     // [E]RROR: If Warden crashes during a failover, the alert has not been created yet. The saved state must not hide this outage.
     [Fact]
@@ -640,8 +722,8 @@ public class PairRunnerTests : MonitoringTests
         (_pair.FailureThreshold, _pair.RecoveryThreshold, _pair.AutomaticRecovery) = (1, 1, false);
         var saved = new List<(string Email, PairState? State, bool IsFallbackFailureReported, bool IsEmailSaved)>();
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((string _, string subject, string text) =>
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string _, string subject, string text, IReadOnlyList<string> _, EmailRecipientField _) =>
             {
                 var pair = _checkpointStore.State?.Pairs["TestPair"];
                 lock (saved)
@@ -729,7 +811,7 @@ public class PairRunnerTests : MonitoringTests
         var checkpoint = new PairCheckpoint(PairState.FallbackActive, _time.Start - TimeSpan.FromHours(3)) { Targets = "None, None", IsRecoveryFailureReported = true };
         UnsentEmail[] emails = hasEmail ? [new("RECOVERY FAILED", "text", _time.Start - TimeSpan.FromMinutes(9))] : [];
         _checkpointStore.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["TestPair"] = new(checkpoint, emails) });
-        _emailNotifierMock.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).Returns(new TaskCompletionSource().Task);
+        _emailNotifierMock.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>())).Returns(new TaskCompletionSource().Task);
         var mainMock = new Mock<IMonitorTarget>();
         mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).Returns(new TaskCompletionSource<HealthStatus>().Task);
         UseTargets(mainMock.Object, new FakeMonitorTarget(HealthStatus.Running));
@@ -757,10 +839,12 @@ public class PairRunnerTests : MonitoringTests
         await RunUntilAsync(CreateFactory(_time), () => Snapshot is { State: PairState.Recovering, FallbackHealth: HealthStatus.Running });
         await SaveAsync();
 
-        // Assert
+        // Assert: Afterwards, nobody checks the pair, so the history shows Startup.
         Assert.Equal(new PairCheckpoint(PairState.FallbackActive, Snapshot!.StateChangedAt) { Targets = "None, None" },
             _checkpointStore.State?.Pairs["TestPair"].Checkpoint);
-        Assert.Equal("Warden is being stopped, so it ends the recovery.", _historyStore.Entries.Last().Reason);
+        Assert.Equal(
+            ["Recovering -> FallbackActive: Warden is being stopped, so it ends the recovery.", "FallbackActive -> Startup: Warden has been stopped."],
+            _historyStore.Entries.TakeLast(2).Select(entry => $"{entry.From} -> {entry.To}: {entry.Reason}"));
     }
 
     // [E]RROR: If the mail server is down when Warden is stopped, the alert is sent after the restart, even after a long break.
@@ -772,7 +856,7 @@ public class PairRunnerTests : MonitoringTests
     {
         // Arrange: Before the restart, the mail server is down. Both services are running, so Warden stops the fallback.
         var unavailableServer = new Mock<IEmailNotifier>();
-        unavailableServer.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>())).ThrowsAsync(new IOException("SMTP down"));
+        unavailableServer.Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>())).ThrowsAsync(new IOException("SMTP down"));
         UseTargets(new FakeMonitorTarget(HealthStatus.Running), new FakeMonitorTarget(HealthStatus.Running));
         await RunUntilAsync(CreateFactory(_time, unavailableServer.Object), () => _logger.Entries.Any(e => e.Message.Contains("FALLBACK STOPPED")));
 

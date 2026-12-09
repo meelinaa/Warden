@@ -1,7 +1,5 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using Warden.Application.Configuration;
 using Warden.Infrastructure.Maintenance;
 using Warden.Tests.TestDoubles;
 
@@ -19,9 +17,8 @@ public sealed class MaintenanceFileTests : IDisposable
 
     public MaintenanceFileTests()
     {
-        var settings = new MonitorSettings { MonitorPairs = [new MonitorPairConfig { Name = "Shop" }, new MonitorPairConfig { Name = "Order Service" }] };
         _path = Path.Combine(_folder, "maintenance.txt");
-        _sut = new MaintenanceFile(_path, Options.Create(settings), _logger, _time);
+        _sut = new MaintenanceFile(_path, () => ["Shop", "Order Service"], _logger, _time);
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);

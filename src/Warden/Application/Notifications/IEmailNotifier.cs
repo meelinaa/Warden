@@ -1,3 +1,5 @@
+using Warden.Application.Configuration;
+
 namespace Warden.Application.Notifications;
 
 /// <summary>
@@ -10,9 +12,11 @@ public interface IEmailNotifier
     /// Asynchronously sends an email alert.
     /// Used to notify administrators when a service state changes critically.
     /// </summary>
+    /// <param name="recipients">Who receives the email. Empty: Smtp:ToEmail.</param>
+    /// <param name="field">Whether the recipients see each other.</param>
     /// <exception cref="EmailRejectedException">The email will never be accepted, so sending it again would not help.</exception>
     /// <exception cref="Exception">The email could not be sent. It may be possible later.</exception>
-    Task SendAlertAsync(string pairName, string subject, string message);
+    Task SendAlertAsync(string pairName, string subject, string message, IReadOnlyList<string> recipients, EmailRecipientField field);
 
     /// <summary>
     /// Connects to the mail server and logs in if this is configured, but sends no email.

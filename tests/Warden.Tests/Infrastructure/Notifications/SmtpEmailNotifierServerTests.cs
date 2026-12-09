@@ -20,12 +20,13 @@ public class SmtpEmailNotifierServerTests
     /// </summary>
     /// <param name="trustsCertificate">True if the client accepts the certificate of the test server, as if it were valid.</param>
     /// <param name="onlyCheck">True to check the connection instead of sending an alert.</param>
+    /// <param name="recipients">Empty: Smtp:ToEmail.</param>
     private async Task<(string[] Received, Exception? Error)> SendAlertAsync(FakeSmtpServer server, SmtpSecurity security, string? username = null, string? password = null,
-        bool trustsCertificate = false, bool onlyCheck = false)
+        bool trustsCertificate = false, bool onlyCheck = false, IReadOnlyList<string>? recipients = null, EmailRecipientField field = EmailRecipientField.To)
     {
         var settings = new MonitorSettings
         {
-            Smtp = new SmtpSettings { Host = "127.0.0.1", Port = server.Port, Security = security, Username = username, Password = password }
+            Smtp = new SmtpSettings { Host = "127.0.0.1", Port = server.Port, Security = security, Username = username, Password = password, ToEmail = "admin@example.com" }
         };
         Func<ISmtpClient>? createClient = !trustsCertificate ? null : () => new SmtpClient
         {
@@ -33,7 +34,7 @@ public class SmtpEmailNotifierServerTests
         };
         var sut = new SmtpEmailNotifier(Options.Create(settings), _logger, createClient, new ImpatientTimeProvider());
 
-        Task RunAsync() => onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body");
+        Task RunAsync() => onlyCheck ? sut.CheckConnectionAsync(CancellationToken.None) : sut.SendAlertAsync("TestPair", "Subject", "Body", recipients ?? [], field);
         var error = await Record.ExceptionAsync(() => RunAsync().WaitAsync(TimeSpan.FromSeconds(10)));
         return ([.. server.Received], error);
     }
@@ -189,5 +190,118 @@ public class SmtpEmailNotifierServerTests
         Assert.Equal("535: rejected", Assert.IsType<AuthenticationException>(error).Message);
         Assert.DoesNotContain("wrong-secret", error.ToString());
         Assert.Empty(_logger.Entries);
+    }
+
+    // [R]IGHT: Without own recipients, the email goes to Smtp:ToEmail. Own recipients all get the same email.
+    [Theory]
+    [InlineData(new string[0], new[] { "admin@example.com" }, "To: Admin <admin@example.com>")]
+    [InlineData(new[] { "ops@example.com", "dev@example.com" }, new[] { "ops@example.com", "dev@example.com" }, "To: ops@example.com, dev@example.com")]
+    public async Task SendAlertAsync_SendsOneEmail_ToAllRecipients(string[] recipients, string[] expected, string expectedHeader)
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false);
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: recipients);
+
+        // Assert
+        Assert.Null(error);
+        Assert.Equal(expected, server.Recipients);
+        Assert.Contains(expectedHeader, Assert.Single(received, entry => entry.StartsWith("EMAIL ", StringComparison.Ordinal)));
+    }
+
+    // [R]IGHT: With Bcc, every recipient gets the email, but nobody sees the others. The email names nobody, and it has no Bcc field.
+    [Theory]
+    [InlineData(new string[0], new[] { "admin@example.com" })]
+    [InlineData(new[] { "ops@example.com", "dev@example.com" }, new[] { "ops@example.com", "dev@example.com" })]
+    public async Task SendAlertAsync_HidesRecipients_InBcc(string[] recipients, string[] expected)
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false);
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: recipients, field: EmailRecipientField.Bcc);
+
+        // Assert
+        Assert.Null(error);
+        Assert.Equal(expected, server.Recipients);
+        var email = Assert.Single(received, entry => entry.StartsWith("EMAIL ", StringComparison.Ordinal));
+        Assert.Contains("\nTo: undisclosed-recipients: ;\n", email);
+        Assert.DoesNotContain("Bcc", email, StringComparison.OrdinalIgnoreCase);
+        Assert.All(expected, address => Assert.DoesNotContain(address, email));
+    }
+
+    // [E]RROR: A wrong address only affects itself. The others still get the email, and the log names the wrong one.
+    [Fact]
+    public async Task SendAlertAsync_SendsToOtherRecipients_WhenOneIsRejected()
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false) { UnknownRecipients = ["typo@example.com"] };
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: ["typo@example.com", "ops@example.com"]);
+
+        // Assert
+        Assert.Null(error);
+        Assert.Single(received, entry => entry.StartsWith("EMAIL ", StringComparison.Ordinal));
+        Assert.Single(_logger.Entries, entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Error
+            && entry.Message.StartsWith("The mail server has rejected the recipient typo@example.com of the email \"[Warden] TestPair: Subject\" (550: ", StringComparison.Ordinal));
+    }
+
+    // [E]RROR: If the server rejects every address of the pair, the email is sent again later, like when the mail server is down.
+    // Meanwhile, /health names the reason, and a corrected address in the dashboard is used for the next attempt.
+    [Fact]
+    public async Task SendAlertAsync_ThrowsRetryableError_WhenAllRecipientsAreRejected()
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false) { UnknownRecipients = ["typo@example.com"] };
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: ["typo@example.com"]);
+
+        // Assert
+        var rejected = Assert.IsType<SmtpCommandException>(error);
+        Assert.Equal((SmtpErrorCode.RecipientNotAccepted, "The mail server has rejected all recipients."), (rejected.ErrorCode, rejected.Message));
+        Assert.DoesNotContain(received, entry => entry.StartsWith("EMAIL ", StringComparison.Ordinal));
+    }
+
+    // [E]RROR: A temporary answer (4xx), for example because of greylisting, can change. The whole email is then sent again later,
+    // also to the recipients that the server would have accepted. Otherwise, one of them would never get it.
+    [Theory]
+    [InlineData("ops@example.com")]
+    [InlineData("dev@example.com", "ops@example.com")]
+    public async Task SendAlertAsync_SendsNothing_WhenRecipientIsRejectedForNow(params string[] recipients)
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false) { BusyRecipients = ["ops@example.com"] };
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: recipients);
+
+        // Assert
+        var rejected = Assert.IsType<SmtpCommandException>(error);
+        Assert.Equal((SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxBusy), (rejected.ErrorCode, rejected.StatusCode));
+        Assert.DoesNotContain(received, entry => entry.StartsWith("EMAIL ", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logger.Entries, entry => entry.Message.StartsWith("The mail server has rejected the recipient", StringComparison.Ordinal));
+    }
+
+    // [E]RROR: An address that MimeKit cannot read is left out, and the log names it. Before, the email was not sent to anybody.
+    [Theory]
+    [InlineData(new[] { "john.@example.com", "ops@example.com" }, null)]
+    [InlineData(new[] { "john.@example.com" }, "None of the recipients can be used: john.@example.com")]
+    public async Task SendAlertAsync_LeavesOutAddressThatCannotBeRead(string[] recipients, string? expectedError)
+    {
+        // Arrange
+        await using var server = new FakeSmtpServer(offersStartTls: false);
+
+        // Act
+        var (received, error) = await SendAlertAsync(server, SmtpSecurity.Auto, recipients: recipients);
+
+        // Assert
+        string[] expectedRecipients = expectedError is null ? ["ops@example.com"] : [];
+        Assert.Equal(expectedError, error?.Message);
+        Assert.Equal(expectedRecipients, server.Recipients);
+        Assert.Single(_logger.Entries, entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Error
+            && entry.Message.StartsWith("The address john.@example.com cannot be used", StringComparison.Ordinal));
     }
 }

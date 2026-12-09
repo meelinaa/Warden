@@ -1,0 +1,18 @@
+<span class="health health-@CssClass" title="The last result of the check">@(Status?.ToString() ?? "not checked yet")</span>
+
+@code {
+    /// <summary>
+    /// Null before the first check.
+    /// </summary>
+    [Parameter]
+    public HealthStatus? Status { get; set; }
+
+    private string CssClass => Status switch
+    {
+        null => "none",
+        HealthStatus.Running => "ok",
+        HealthStatus.Crashed => "bad",
+        HealthStatus.Stopped or HealthStatus.Paused => "off",
+        _ => "pending" // The target is changing its status, for example while starting.
+    };
+}

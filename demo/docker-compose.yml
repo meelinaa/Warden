@@ -42,3 +42,6 @@ services:
       # Warden starts and stops the two servers. This access allows full control over Docker, but the settings
       # only contain these two containers.
       - /var/run/docker.sock:/var/run/docker.sock
+    # The dashboard of Warden: http://localhost:8092. The demo has no login, so it only shows the pairs.
+    ports:
+      - "127.0.0.1:8092:8080"

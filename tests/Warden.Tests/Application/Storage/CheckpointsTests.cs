@@ -308,4 +308,27 @@ public class CheckpointsTests
             + "first delete all files in its data folder that begin with \"checkpoint\". Otherwise, Warden may not report a new outage."),
             Assert.Single(_logger.Entries.Select(entry => (entry.Level, entry.Message))));
     }
+
+    // [R]IGHT: A removed pair begins from the start if it is added again, and its old emails are not sent a second time.
+    // Its unsent emails are kept until they have been sent.
+    [Fact]
+    public async Task Forget_RemovesStateOfPair_ButKeepsUnsentEmails()
+    {
+        // Arrange
+        _store.State = new SavedState(_time.Start, new Dictionary<string, SavedPair> { ["Shop"] = new(_outage, [_email]) });
+        await _sut.LoadAsync(CancellationToken.None);
+        _sut.Update("Shop", _outage);
+
+        // Act
+        _sut.Forget("SHOP");
+        await _sut.SaveAsync();
+
+        // Assert
+        Assert.Null(_sut.GetLast("Shop"));
+        Assert.Empty(_sut.GetLastUnsentEmails("Shop"));
+        Assert.Empty(_sut.LastPairNames);
+        var saved = _store.State!.Pairs["Shop"];
+        Assert.Null(saved.Checkpoint);
+        Assert.Equal([_email], saved.UnsentEmails);
+    }
 }

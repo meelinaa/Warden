@@ -18,14 +18,14 @@ namespace Warden.IntegrationTests;
 /// <summary>
 /// Starts the real application (Program.cs) in memory, including dependency injection, the worker and all endpoints.
 /// All monitor pairs are removed, so a test run never starts, stops or pings anything on the machine it runs on.
-/// It does not contact a mail server either, and it uses its own files for the history and the state.
+/// It does not contact a mail server either, and it uses its own files for the pairs, the history and the state.
 /// </summary>
 public class WardenApplicationFactory : WebApplicationFactory<Program>
 {
     private readonly string _temporaryFolder = Path.Combine(Path.GetTempPath(), $"warden-test-{Guid.NewGuid():N}");
 
     /// <summary>
-    /// The folder for the history and the state. By default, every factory has its own one, which is deleted at the end.
+    /// The folder for the pairs, the history and the state. By default, every factory has its own one, which is deleted at the end.
     /// </summary>
     public string? DataFolder { get; init; }
 
@@ -40,6 +40,7 @@ public class WardenApplicationFactory : WebApplicationFactory<Program>
             services.AddSingleton(new EmailStatus(new FakeEmailNotifier()));
             services.AddSingleton<IHistoryStore>(provider => ActivatorUtilities.CreateInstance<HistoryFile>(provider, Path.Combine(folder, "history.jsonl")));
             services.AddSingleton<ICheckpointStore>(provider => ActivatorUtilities.CreateInstance<CheckpointFile>(provider, Path.Combine(folder, "checkpoint.json")));
+            services.AddSingleton<IPairStore>(new PairFile(Path.Combine(folder, "pairs.json")));
         });
     }
 

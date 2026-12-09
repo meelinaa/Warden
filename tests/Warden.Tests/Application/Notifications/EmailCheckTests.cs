@@ -123,19 +123,19 @@ public sealed class EmailCheckTests : IDisposable
         Assert.Equal([true, true, false], _logger.Entries.Select(e => e.Exception is IOException));
     }
 
-    // [B]OUNDARY: Without pairs, there are no alerts, so the mail server does not matter
+    // [B]OUNDARY: Pairs can be added in the dashboard at any time, so a wrong setting must be noticed before the first one exists
     [Fact]
-    public async Task ExecuteAsync_DoesNotCheck_WithoutPairs()
+    public async Task ExecuteAsync_ChecksMailServer_AlsoWithoutPairs()
     {
         // Arrange
         _settings.MonitorPairs.Clear();
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
-        await _sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+        await StartAsync();
 
         // Assert
-        Assert.Equal(0, _checks);
+        Assert.Equal(1, _checks);
+        Assert.False(_sut.ExecuteTask!.IsCompleted);
     }
 
     // [I]NVERSE: A check that is still running does not delay the end of Warden, and this is not logged as an error

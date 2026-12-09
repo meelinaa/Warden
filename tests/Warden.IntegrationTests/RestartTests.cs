@@ -56,7 +56,8 @@ public sealed class RestartTests : IDisposable
     private static async Task<string[]> GetHistoryAsync(HttpClient client)
         => [.. (await client.GetFromJsonAsync<List<StateChangeDto>>("/api/v1/pairs/Shop/history"))!.Select(change => $"{change.From} -> {change.To}")];
 
-    // [R]IGHT: The history and the state of an outage are kept after a restart. Every alert is only sent once.
+    // [R]IGHT: The history and the state of an outage are kept after a restart. Every alert is only sent once. The history shows
+    // the time without monitoring as Startup.
     [Fact]
     public async Task Warden_ContinuesOutage_AfterRestart()
     {
@@ -74,7 +75,7 @@ public sealed class RestartTests : IDisposable
             using var client = factory.CreateClient();
             var after = await WaitForStateAsync(client, "FallbackActive");
             Assert.Equal(before.StateChangedAt, after.StateChangedAt);
-            Assert.Equal(["Degraded -> FallbackActive", "Startup -> Degraded"], await GetHistoryAsync(client));
+            Assert.Equal(["Startup -> FallbackActive", "FallbackActive -> Startup", "Degraded -> FallbackActive", "Startup -> Degraded"], await GetHistoryAsync(client));
             Assert.Equal(["MAIN SERVICE CRASHED"], _emails.Subjects);
 
             _main.IsRunning = true;
@@ -90,7 +91,10 @@ public sealed class RestartTests : IDisposable
             using var client = factory.CreateClient();
             await WaitForStateAsync(client, "Healthy");
             Assert.Equal(
-                ["Startup -> Healthy", "Healthy -> Startup", "Recovering -> Healthy", "FallbackActive -> Recovering", "Degraded -> FallbackActive", "Startup -> Degraded"],
+                [
+                    "Startup -> Healthy", "Healthy -> Startup", "Recovering -> Healthy", "FallbackActive -> Recovering",
+                    "Startup -> FallbackActive", "FallbackActive -> Startup", "Degraded -> FallbackActive", "Startup -> Degraded"
+                ],
                 await GetHistoryAsync(client));
         }
 
@@ -117,7 +121,7 @@ public sealed class RestartTests : IDisposable
         // Assert
         Assert.Equal(["Degraded -> FallbackActive", "Startup -> Degraded"], history);
         Assert.Equal(["MAIN SERVICE CRASHED"], _emails.Subjects);
-        Assert.Equal(3, File.ReadAllLines(Path.Combine(_folder, "history.jsonl")).Length);
+        Assert.Equal(4, File.ReadAllLines(Path.Combine(_folder, "history.jsonl")).Length); // The damaged line, both changes and the stop
         Assert.Equal("{", File.ReadAllText(Path.Combine(_folder, "checkpoint.damaged.json"))); // It may contain unsent emails.
         Assert.Contains("\"state\":\"FallbackActive\"", File.ReadAllText(Path.Combine(_folder, "checkpoint.json")));
     }
@@ -151,7 +155,7 @@ public sealed class RestartTests : IDisposable
     {
         public ConcurrentQueue<string> Subjects { get; } = [];
 
-        public Task SendAlertAsync(string pairName, string subject, string message)
+        public Task SendAlertAsync(string pairName, string subject, string message, IReadOnlyList<string> recipients, EmailRecipientField field)
         {
             Subjects.Enqueue(subject);
             return Task.CompletedTask;

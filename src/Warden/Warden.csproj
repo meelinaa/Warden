@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <UserSecretsId>dotnet-Warden-60497544-0c7f-4837-a332-b79abb420380</UserSecretsId>
+    <!-- The dashboard needs the script of Blazor (_framework/blazor.web.js), which comes in a package. The SDK only adds this package
+         if the restore sees .razor files. The Dockerfile restores with the project file alone, so without this setting the script is missing. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
 
   <ItemGroup>

@@ -30,7 +30,8 @@ public class ConfigurationTests
         }
     }
 
-    // [R]IGHT: The example configuration that is delivered with Warden is valid. It is only checked here, not used.
+    // [R]IGHT: The configuration that is delivered with Warden is valid. It contains no pairs. Otherwise, Warden would take them over at
+    // its first start and monitor services that do not exist. Pairs are added in the dashboard.
     [Fact]
     public void DeliveredConfiguration_IsValid()
     {
@@ -43,7 +44,7 @@ public class ConfigurationTests
         var result = new MonitorSettingsValidator(isWindows: true).Validate(null, settings);
 
         // Assert
-        Assert.Equal(["OrderService", "GooglePing"], settings.MonitorPairs.Select(pair => pair.Name));
+        Assert.Empty(settings.MonitorPairs);
         Assert.Null(result.FailureMessage);
     }
 

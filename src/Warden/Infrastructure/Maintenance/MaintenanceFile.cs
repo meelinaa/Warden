@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Options;
-using Warden.Application.Configuration;
 using Warden.Application.Monitoring;
 
 namespace Warden.Infrastructure.Maintenance;
@@ -9,7 +7,8 @@ namespace Warden.Infrastructure.Maintenance;
 /// and lines that begin with # are comments. Only someone who may change files on the server can use this mode,
 /// so the API can stay read-only and needs no login.
 /// </summary>
-public sealed class MaintenanceFile(string path, IOptions<MonitorSettings> options, ILogger<MaintenanceFile> logger, TimeProvider timeProvider)
+/// <param name="getPairNames">Returns the names of all pairs. Pairs can be added and removed while Warden is running.</param>
+public sealed class MaintenanceFile(string path, Func<IEnumerable<string>> getPairNames, ILogger<MaintenanceFile> logger, TimeProvider timeProvider)
     : IMaintenanceMode
 {
     /// <summary>
@@ -61,7 +60,7 @@ public sealed class MaintenanceFile(string path, IOptions<MonitorSettings> optio
             .. content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Where(line => !line.StartsWith('#'))
         ];
 
-        IEnumerable<string> knownNames = options.Value.MonitorPairs.Select(pair => pair.Name).Append("*");
+        IEnumerable<string> knownNames = getPairNames().Append("*");
         foreach (string name in _names.Except(knownNames, StringComparer.OrdinalIgnoreCase))
             logger.LogWarning("{Path} contains the name '{Name}', but there is no such pair.", path, name);
     }

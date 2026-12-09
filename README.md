@@ -37,6 +37,7 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 
 - The container of Warden has full access to Docker (`/var/run/docker.sock`), because it has to start and stop containers. Its settings only contain the two servers of the demo.
 - In a container, Warden cannot control Windows services. For them, install it as a [Windows service](#-deployment-windows-service).
+- The dashboard of Warden is at [http://localhost:8092](http://localhost:8092). The demo has no login, so it only shows the pair.
 - `bash demo/test.sh` plays the whole demo and checks every step. The CI does this as well.
 
 ---
@@ -46,7 +47,8 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **Multi-Target Monitoring:** Windows Services, Docker Containers, HTTP/HTTPS endpoints
 - **State Machine Failover:** Powered by [`Stateless`](https://github.com/dotnet-state-machine/stateless) – automatic, safe failover from Main to Fallback and back
 - **Maintenance Mode:** Pauses all switching for single pairs or for all of them, without a restart
-- **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP)
+- **Dashboard:** Shows every pair and its state live in the browser, with a timeline of its past by minute, hour, day or month. After a sign-in, pairs can be added and removed, and their emails changed, without a restart.
+- **Email Alerts:** Instant notifications on crash, failover, recovery, and fallback failures via MailKit (SMTP). Each pair can have its own recipients, in To or in Bcc, or no emails at all.
 - **History and Restart:** Warden saves every state change with its reason. After a restart, it continues an outage or a maintenance without repeating its alerts.
 - **REST API:** Real-time status and history of all pairs
 - **OpenAPI/Scalar Docs:** Interactive API explorer at `/scalar/v1` (only in development)
@@ -64,6 +66,9 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **Outbox pattern** – before an email is sent, it is saved together with the state that belongs to it
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
 - **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
+- **Blazor dashboard** – interactive server rendering in the same process, with live updates that never slow down the monitoring. bUnit tests its pages.
+- **Pairs managed at runtime** – a pair is added or removed without a restart. A change is saved first, and a running switch is completed before a pair is removed.
+- **Login without a user database** – a PBKDF2 hash with 600,000 iterations, a cookie that expires after 8 hours, and growing pauses after failed attempts
 - **Replaceable clock** – all time limits and pauses use `TimeProvider`, so the tests check exact times without waiting
 
 ### New in .NET 11 and C# 15
@@ -92,7 +97,14 @@ Warden is driven by `appsettings.json` in its own folder, no matter in which fol
     "FromEmail": "warden@local",
     "ToEmail": "admin@local",
     "Security": "Auto"
-  },
+  }
+}
+```
+
+The pairs are not in this file. They are added in the [dashboard](#-dashboard) and saved in `data/pairs.json` next to `Warden.exe`. The dashboard asks for the same settings as described below. The file looks like this:
+
+```json
+{
   "MonitorPairs": [
     {
       "Name": "OrderService",
@@ -129,6 +141,9 @@ Warden is driven by `appsettings.json` in its own folder, no matter in which fol
 }
 ```
 
+- **From an earlier version:** If `data/pairs.json` does not exist yet, Warden takes over `MonitorPairs` from `appsettings.json` when it starts and saves them there. Afterwards, `MonitorPairs` in `appsettings.json` is ignored, and the log contains a warning until it is removed. The demo and the CI also use this to start with pairs.
+- **Changes by hand:** `data/pairs.json` can be changed in an editor, but only while Warden is stopped. Otherwise, the next change in the dashboard replaces the file.
+
 | `Type` | Required setting | What Warden does |
 |--------|------------------|------------------|
 | `WindowsService` | `ServiceName` | Checks, starts and stops the service |
@@ -138,7 +153,9 @@ Warden is driven by `appsettings.json` in its own folder, no matter in which fol
 
 For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional check. Warden also runs on Linux, but `WindowsService` is only available on Windows.
 
-**Warden checks the configuration when it starts.** If something is wrong, for example a misspelled setting, it does not start, and the log says what has to be corrected. Each service and each container can only be used once in all pairs. Otherwise, a healthy pair could stop a fallback that another pair needs.
+**Warden checks the configuration when it starts.** If something is wrong, for example a misspelled setting, it does not start, and the log says what has to be corrected. This also applies to `data/pairs.json`. The dashboard checks every new pair in the same way. Each service and each container can only be used once in all pairs. Otherwise, a healthy pair could stop a fallback that another pair needs. A name must not be `*`, begin with `#`, begin or end with a space, or contain `/`, `\` or control characters, because `maintenance.txt` and the addresses of the API could not use it.
+
+> ⚠️ **A URL with a password,** for example `https://user:password@host/health`, is saved in `data/pairs.json`. By default, every user of the computer can read this folder. Then, only allow administrators and the service to read it (run as Administrator): `icacls "C:\Program Files\Warden\data" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"`
 
 | Setting (for all pairs) | Default | Meaning |
 |-------------------------|---------|---------|
@@ -147,7 +164,7 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 | Setting (`Smtp`) | Default | Meaning |
 |------------------|---------|---------|
 | `Host`, `Port` | `localhost`, `1025` | Address of the mail server |
-| `FromEmail`, `ToEmail` | `warden@local`, `admin@local` | Sender and recipient of all emails |
+| `FromEmail`, `ToEmail` | `warden@local`, `admin@local` | Sender of all emails, and recipient of the pairs without own `EmailRecipients` |
 | `Security` | `Auto` | Encryption: `StartTls` (usually port `587`) or `SslOnConnect` (usually port `465`). Both never send anything without encryption. `Auto` only encrypts if the server supports it, and always on port `465`. `None` never encrypts. |
 | `CheckCertificateRevocation` | `true` | Also checks whether the certificate of the mail server has been revoked. Set it to `false` if the certificate authority has no revocation list. The certificate itself is always checked. |
 | `Username`, `Password` | – | Login, if the mail server requires it (see [Email with Encryption and Login](#-email-with-encryption-and-login)) |
@@ -160,6 +177,9 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 | `PendingTimeoutSeconds` | `60` | How many seconds a target may be changing its status, for example while starting or stopping (at least `1`). After that, every check counts as failed. Use a higher value if a service needs longer to start, or if its Docker health check has a longer start period. |
 | `AutomaticRecovery` | `true` | After a failover, Warden itself starts the main service again. Set it to `false` if both services cannot run at the same time (see [Failover and Recovery](#-failover-and-recovery)). |
 | `RecoveryDelaySeconds` | `60` | Seconds between the failover and the first attempt to start the main service again (at least `1`). The pause doubles after each failure, up to 30 minutes. |
+| `SendEmails` | `true` | Sends the alerts of this pair by email. With `false`, they are only written to the log. |
+| `EmailRecipients` | `[]` | Who receives the alerts of this pair, at most 20 addresses. All of them get the same email. Empty: `Smtp:ToEmail`. |
+| `EmailRecipientField` | `To` | `To`: every recipient sees the addresses of the others. `Bcc`: nobody does, and the email says `undisclosed-recipients` in To. It also applies to `Smtp:ToEmail`. |
 
 A URL must answer within 5 seconds. With the defaults, the fallback takes over about 10 seconds after the first failed check, plus the time for stopping the main service. If the main service hangs, this takes about 15 seconds in total, because every check needs the full 5 seconds.
 
@@ -169,11 +189,44 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 ---
 
+## 📊 Dashboard
+
+Warden shows its dashboard at the address of its API, by default [http://localhost:5000](http://localhost:5000). The pages update themselves as soon as something changes.
+
+![The page of the pair in the demo, a few minutes after its start: Warden has started the main server again and waits until it is stable. In the timeline, the current minute shows the outage.](demo/images/dashboard.png)
+
+- **Overview:** All pairs with their state, how long they have been in it, the last result of both services and the time of the last check. Above them, the number of pairs in each of the seven states. Below them, the states are explained, with a sketch of when a pair goes from one state to another.
+- **Page of a pair:** Its state among all states, a timeline of its past, its settings, its emails and its last 50 changes with their reasons. A click anywhere on a card of the overview opens it.
+- **Timeline:** Bars of minutes (the last hour), hours (the last day), days (the last 30) or months (the last 12). Each bar has the color of the worst problem in its time, so even an outage of a few seconds is visible in a month. Its tooltip contains how long the pair was in each state. A click on a bar shows its time in smaller bars, for example the hours of a day. Above the bars, the share of `Healthy`, the number of outages and the time with problems are summed up. Maintenance does not count as a problem. The time in which Warden was stopped is gray, also after a crash.
+- **Emails of a pair:** A switch turns them off, for example during planned work. Then, Warden only writes the alerts of this pair to the log, and its card says "Emails off". Own recipients replace `Smtp:ToEmail` for this pair. They are in To, so they see each other, or in Bcc, so nobody sees the others. A change takes effect at once, without a restart, also for emails that are still waiting for the mail server: they are not sent after the emails were turned off, and they go to a corrected address.
+- **Adding a pair:** Warden checks it like all pairs when it starts, saves it and monitors it at once. The services must already exist.
+- **Removing a pair:** Warden first completes a running switch, which can take some minutes. If it is just returning to the main service (`Recovering`), it stops the main service again, like when Warden is stopped, so only the fallback keeps running. Afterwards, it neither starts nor stops the services any more. If the pair is added again later, it begins from the start, also for its alerts.
+- **Health of Warden:** The header shows whether Warden itself works, like `/health`.
+
+Everyone who can open the dashboard can see the pairs, like with the API. **Only a signed-in user can add and remove them and change their emails.** The addresses belong to people, so only a signed-in user sees them. Without a login in the settings, the dashboard only shows the pairs. To set up the login, run this as Administrator:
+
+```powershell
+.\scripts\warden.ps1 password -User admin
+```
+
+The script asks for the password twice (at least 12 characters), lets Warden create its hash and saves both in `appsettings.Production.json` next to `appsettings.json`. If it creates this file for the Windows service, it protects it like described in [Email with Encryption and Login](#-email-with-encryption-and-login). Warden uses the new login within a minute, without a restart. On Linux, create the hash with `Warden hash-password` and set the environment variables `Dashboard__Username` and `Dashboard__PasswordHash`.
+
+| Setting (`Dashboard`) | Default | Meaning |
+|-----------------------|---------|---------|
+| `Username` | – | Name of the user who may change the pairs. Upper and lower case do not matter. |
+| `PasswordHash` | – | Hash of the password, never the password itself. If it has the wrong format, Warden does not start. |
+
+- **Sign-in:** It lasts 8 hours and is not extended. If the password is changed, it ends at once, also in a dashboard that is still open (within a minute). A Windows service keeps the sign-ins when it is restarted. In a container, they end when the container is created again, and the log warns about this at the start.
+- **Failed attempts:** After 5 failed attempts in a row from the same address, further ones from there have to wait: 30 seconds, then twice as long each time, up to 15 minutes. Others can still sign in, so nobody can lock out the administrator. The log contains every failed attempt with its address and every change of a pair with the name of the user.
+- **Network:** Without HTTPS, the password and the cookie of the sign-in are sent without encryption. Read [Security Considerations](#-security-considerations) before you make the dashboard available to others.
+
+---
+
 ## 🔁 Failover and Recovery
 
 | State | Meaning |
 |-------|---------|
-| `Startup` | Warden has just been started, and there is no result of a check yet, for example because the main service is still starting. |
+| `Startup` | Warden has just been started, and there is no result of a check yet, for example because the main service is still starting. In the history, it also marks the time in which Warden was stopped or the pair was removed. |
 | `Healthy` | The main service does the work. The fallback is stopped. |
 | `Degraded` | Checks have failed, but fewer than `FailureThreshold` in a row. Nothing has been switched yet. |
 | `FallbackActive` | Warden has stopped the main service and started the fallback. |
@@ -233,9 +286,12 @@ Warden saves its data in the folder `data` next to `Warden.exe`:
 
 | File | Content |
 |------|---------|
-| `history.jsonl` | Every change of a pair's state with its time and reason, one per line. Warden needs the last 1000 changes of each pair. The [API](#-rest-api) returns them. Older ones are removed from time to time. |
+| `pairs.json` | All pairs with their settings. A change in the dashboard is saved at once, before it takes effect. |
+| `history.jsonl` | Every change of a pair's state with its time and reason, one per line. Warden needs the last 1000 changes of each pair. The [API](#-rest-api) returns them, and the timeline of the dashboard is made of them. Older ones are removed from time to time. |
 | `checkpoint.json` | The current state of all pairs and all emails that have not been sent yet |
 | `checkpoint.new.json` | If this file exists, it contains the newest state. Normally, it replaces `checkpoint.json` at once. On Windows, this is not possible while another program is reading `checkpoint.json`, for example a backup. |
+
+**Time without monitoring:** When Warden is stopped or a pair is removed, the history gets a change to `Startup` ("Warden has been stopped."). After a crash, this change is added after the restart, with the time at which Warden last saved its state, at most a minute before the crash. Every change therefore begins with the state at the end of the one before, and the timeline does not show a state for a time in which nobody checked the pair.
 
 **After a restart, Warden continues where it was before:**
 
@@ -252,9 +308,9 @@ This also works after a crash or a power failure. Warden saves its state within 
 - **Full disk or missing permissions:** Warden still monitors all pairs and keeps trying to save its data. The log contains an error until this works again. Emails are delayed by up to 10 seconds. Before Warden sends them, it deletes the old state, because this could hide a new outage. If Warden is restarted before it can save its data again, it may repeat some alerts, and unsent emails may be lost. If the old state cannot be deleted either, or if the disk does not answer within these 10 seconds, the email is sent nevertheless.
 - **Blocked file when Warden starts:** If another program does not allow Warden to read its state, for example a virus scanner, Warden tries again for about 4 seconds. After that, it begins from the start, and unsent emails are lost. The log still contains all alerts.
 - **Damaged files:** If the saved state is damaged, Warden begins from the start and may repeat some alerts. The file may contain unsent emails, so it is kept as `checkpoint.damaged.json`. In the history, only the damaged lines are left out.
-- **Update:** Keep the folder `data` when you install a new version of Warden.
+- **Update:** Keep the folder `data` when you install a new version of Warden. Otherwise, Warden forgets all pairs.
 - **Start from the beginning:** Stop Warden and delete all files in the folder `data` that begin with `checkpoint`. They may contain unsent emails.
-- **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to change these files. Otherwise, someone could hide an outage or send emails in Warden's name.
+- **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to change these files. Otherwise, someone could decide which services Warden starts and stops, hide an outage or send emails in Warden's name.
 
 ---
 
@@ -268,6 +324,7 @@ The default settings are made for a local test server. For a real mail server, u
 - **Failed login:** Warden does not repeat it at once, because too many failed logins could lock the account.
 - **Mail server is down:** Warden keeps the alerts and tries to send them again for 24 hours, with pauses that grow from 1 to 15 minutes. A new alert causes an attempt at once. The emails arrive in the right order, and each one contains the time of its alert. They are also kept during a restart of Warden (see [History and Restart](#-history-and-restart)). The log always contains all alerts.
 - **Rejected email:** If the mail server finally rejects an email, for example as spam, Warden does not send it again. Otherwise, it would block all further alerts.
+- **Rejected address:** If the mail server finally rejects one of several recipients of a pair, for example a misspelled one, the others still get the email, and the log names the wrong address. If it rejects all of them, Warden keeps trying like when the mail server is down, and `/health` names the reason. As soon as the address is corrected in the dashboard, Warden tries again with it. A temporary answer (4xx), for example because of greylisting, delays the whole email, so every recipient gets it later.
 
 **The password must not be in `appsettings.json`,** because that file is in the repository. Use one of these places instead:
 
@@ -347,17 +404,46 @@ dotnet publish ./src/Warden/Warden.csproj -c Release -r win-x64 --self-contained
 # 2. Install. The path contains a space, so it must be in quotes inside the single quotes.
 New-Service -Name "WardenMonitor" -BinaryPathName '"C:\Program Files\Warden\Warden.exe"' -DisplayName "Warden Monitor Service" -StartupType Automatic
 Start-Service "WardenMonitor"
+
+# 3. Set up the login of the dashboard, then add the pairs at http://localhost:5000
+.\scripts\warden.ps1 password -User admin
 ```
 
 > ⚠️ **Only administrators may change files in this folder.** The service has full access to the computer (`LocalSystem`). Whoever can replace `Warden.exe` gets the same access, and whoever can change the settings decides which services Warden starts and stops. `C:\Program Files` is protected by default. A new folder directly on `C:\`, for example `C:\Warden`, is not: By default, every signed-in user can change files there.
 
 If Warden is stopped while it is switching between the main service and the fallback, it first completes the switch. If it is returning to the main service at this moment (`Recovering`), it stops the main service again, so only the fallback keeps running. After its next start, it tries the return again. Finally, Warden sends all alerts that it has not sent yet, but waits no longer than 30 seconds for the mail server. It sends the remaining ones after its next start. Together, this can take up to 4 minutes, so do not end the process by force. When Windows shuts down, it may end Warden earlier. In this case, Warden continues from its last saved state (see [History and Restart](#-history-and-restart)). It also checks both services. If the main service is healthy, it stops the fallback. Otherwise, it stops the main service and makes sure that the fallback is running.
 
+### Start, Stop and Monitor with a Script
+
+`scripts/warden.ps1` saves the manual steps of daily operation on Windows. It controls the Windows service `WardenMonitor`. Without this service, it starts `Warden.exe` as a process in the background, from `C:\Program Files\Warden` or from the folder in `-Folder`. If Warden is not installed at all, for example on a computer for development, the script builds the version of the repository into `artifacts\warden` and starts it from there. It builds it again when the source code has changed. Pairs are added and removed in the [dashboard](#-dashboard).
+
+```powershell
+.\scripts\warden.ps1                                     # Starts Warden with its dashboard, like start
+.\scripts\warden.ps1 status                              # Is Warden running and working, and in which state is every pair?
+.\scripts\warden.ps1 watch -Interval 10                  # Shows the status again and again and lists every change of a state
+.\scripts\warden.ps1 start                               # Starts Warden and waits until it answers. If it is already running, shows the status.
+.\scripts\warden.ps1 stop                                # Stops Warden properly, which can take up to 4 minutes
+.\scripts\warden.ps1 restart
+.\scripts\warden.ps1 history -Pair OrderService          # The last changes of a pair's state
+.\scripts\warden.ps1 logs -Follow                        # The end of the newest log file, then every new line
+.\scripts\warden.ps1 maintenance -Pair OrderService -On  # Turns on the maintenance mode and waits until Warden shows it
+.\scripts\warden.ps1 maintenance -Pair OrderService -Off
+.\scripts\warden.ps1 password -User admin                # Sets up the login of the dashboard
+```
+
+- Starting and stopping the Windows service and changing `maintenance.txt` in `C:\Program Files\Warden` usually need a PowerShell that runs as administrator.
+- If PowerShell does not run scripts, use `powershell -ExecutionPolicy Bypass -File .\scripts\warden.ps1 status`.
+- Without a command, the script starts Warden. The monitoring and the dashboard always run together in the same process, so there is nothing else to start. If the dashboard has no login yet, the script then asks for one.
+- The script reads the address of the API from the setting `Urls` in `appsettings.json`, otherwise it uses `http://localhost:5000`. `-Url` sets another one. `start` and `status` also show the address of the dashboard.
+- If Warden runs as a process, the script stops it with Ctrl+Break. Warden then completes a running switch and sends its last emails, like when a Windows service is stopped. The script never ends Warden by force, and it never starts or stops the monitored services.
+- If Warden does not start, for example because of a wrong setting, the script shows the reason from the log.
+- `Get-Help .\scripts\warden.ps1 -Full` describes all options.
+
 ---
 
 ## 🌐 REST API
 
-By default, the API is available at `http://localhost:5000`. Another address can be set in `appsettings.json`, for example `"Urls": "http://localhost:5080"`. Read [Security Considerations](#-security-considerations) before you make it available in the network.
+By default, the API is available at `http://localhost:5000`, next to the [dashboard](#-dashboard). Another address can be set in `appsettings.json`, for example `"Urls": "http://localhost:5080"`. Read [Security Considerations](#-security-considerations) before you make it available in the network. Upper and lower case of `{name}` do not matter.
 
 | Method | Route | Description |
 |--------|-------|-------------|
@@ -421,7 +507,8 @@ Example response of the history:
 ## 🔒 Security Considerations
 
 - **API Access:** The REST API is strictly read-only (no POST/PUT endpoints to stop services). It has no login and no encryption. By default, it can only be reached from the same computer (`localhost`).
-- **Access from the network:** The API shows the names, the states and the history of all pairs. The reasons can contain error messages, for example if a service could not be started. The same applies to the files in the folder `data`, which also contain unsent emails. Passwords and the URLs of the health checks are not saved there. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. Keep Warden itself on `localhost`, so nobody can bypass the proxy.
+- **Dashboard:** It shows the same as the API. Only a signed-in user can add and remove pairs, and every change checks the sign-in again. The cookie of the sign-in cannot be read by scripts and is not sent with requests from other websites (`SameSite=Strict`). Forms of other websites are rejected, because they do not know the token of the page (antiforgery). After the sign-in, Warden only leads to its own pages.
+- **Access from the network:** The API shows the names, the states and the history of all pairs. The reasons can contain error messages, for example if a service could not be started. The same applies to the files in the folder `data`, which also contain unsent emails and, in `pairs.json`, the URLs of the health checks. The dashboard and the API never show these URLs. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. This also protects the password of the dashboard. Keep Warden itself on `localhost`, so nobody can bypass the proxy. The proxy has to pass on WebSockets, because the dashboard uses them, and the headers `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. Warden only trusts them from a proxy on the same computer. Then, the cookie of the sign-in is only sent over HTTPS, and redirects lead to the address of the proxy.
 - **Docker Socket:** Warden accesses the local Docker, through the `docker_engine` pipe on Windows and `/var/run/docker.sock` on Linux. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
 
 ---
@@ -432,13 +519,21 @@ Example response of the history:
 
 - If the configuration is wrong, the log contains all mistakes, for example `Pair 'OrderService', Main: ServiceName is missing.`
 - For misspelled settings and unreadable values (e.g. `"5s"` instead of `5`), the setting is named in the first lines of the error
+- If `data/pairs.json` contains a mistake or cannot be read, the log names it. Correct the file while Warden is stopped, or restore it from a backup.
 
 ### Warden starts but no health checks run
 
-- Check `appsettings.json` – if `MonitorPairs` is empty, Warden logs a warning and monitors nothing
+- Open the dashboard. If there are no pairs, it says so, and the log contains a warning.
 - Verify the configured `ServiceName` / container name exists on the host
 - Open `/health`. It names all pairs that are not monitored.
 - Check logs for `"Starting monitoring loop for pair: {PairName}"` – if missing, the pair was not initialized
+
+### Cannot sign in to the dashboard
+
+- "No login is set up": Run `.\scripts\warden.ps1 password` as Administrator.
+- "Too many failed attempts": Wait for the time that the page shows. Each further failed attempt doubles it, up to 15 minutes.
+- After a change of the password, every user has to sign in again.
+- If `appsettings.Production.json` has been changed to something invalid, nobody can sign in, and the log names the mistake.
 
 ### Container stays in "stopping" state
 
@@ -449,6 +544,7 @@ Example response of the history:
 ### Emails are not arriving
 
 - Open `/health`. If Warden could not use the mail server the last time, it names the reason.
+- Open the page of the pair. Its emails may be turned off, or they may go to its own recipients instead of `Smtp:ToEmail`. If the mail server has rejected an address, the log names it.
 - Confirm Mailpit is running: `docker ps` – look for `warden-mailpit`
 - Open [http://localhost:8025](http://localhost:8025) to see captured messages
 - For production SMTP, check firewall rules on port 25/587/465 and the settings for [encryption and login](#-email-with-encryption-and-login)
@@ -524,9 +620,23 @@ Example response of the history:
 - These types have nothing in common that would need a base class. A union connects them without one.
 - If a new type is added, the compiler warns that `MonitorTargetFactory` does not handle it yet. In the CI, this is an error.
 
+**A dashboard in the same process**
+- Blazor with interactive server rendering: The pages run in Warden and only send changes to the browser. They read the same objects as the API, so there is no second copy of the state.
+- The runners notify a `StatusFeed` after every check and every change of a state. Notifying never waits, so a slow browser cannot delay a failover. The pages also update themselves every second, so times like "3 s ago" stay current.
+- The first answer already contains all pairs (prerendering), so the page shows them before the connection to the browser is open.
+
+**Pairs in their own file**
+- The dashboard has to change the list of pairs. `appsettings.json` belongs to the administrators, so Warden does not rewrite it. The pairs are in `data/pairs.json`, in the format of `MonitorPairs`.
+- A change is saved before it takes effect. If this fails, nothing changes. A removal completes a running switch before the monitoring ends, and further changes wait until then. Two runners therefore never control the same service.
+- A pair that is removed and added again keeps its alerts. Otherwise, its emails that are still being sent would be saved twice.
+
+**A login without a user database**
+- There is one login in the settings: a username and a PBKDF2 hash of the password with a random salt and 600,000 iterations, the recommendation of OWASP. The password itself is never saved.
+- The cookie contains a fingerprint of the hash. If the password changes, all sign-ins end, also in open dashboards, which check the sign-in every minute.
+
 **One runner for each pair**
 - `PairRunner` checks one pair at regular intervals and brings its services into a safe state when Warden is stopped. `PairRunnerFactory` creates everything that it needs.
-- `Worker` only starts all runners and reports if a pair cannot be monitored. An error in one pair therefore does not affect the others.
+- `PairSupervisor` starts a runner for every pair, also for pairs that are added later, and reports if a pair cannot be monitored. An error in one pair therefore does not affect the others.
 
 **Regular checks with a replaceable clock**
 - `PeriodicTimer` starts the checks at regular intervals, no matter how long each one takes. With a pause after each check, the failover for a service that hangs would take 25 seconds instead of 15.
@@ -568,7 +678,7 @@ Example response of the history:
 
 This project uses a standardized GitHub Actions pipeline (`.github/workflows/ci.yml`) to ensure code quality and stability. It runs for every push and pull request to `master`:
 
-- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests, including the architecture tests. Then it publishes Warden, starts it, checks that it really monitors something, and that it keeps its history after a restart (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
+- **Build & Test**: Runs on Windows and Linux. Builds the solution in Release mode and runs all xUnit tests, including the architecture tests and the tests of the dashboard pages (bUnit). Then it publishes Warden, starts it, checks that it really monitors something, that the dashboard answers, and that it keeps its history after a restart (`tests/smoke-test.sh`). The coverage of both test projects is merged into one report, which is shown in the job summary and uploaded as an artifact. Generated code does not count. The job fails if the tests cover less than 95 % of the lines.
 - **Demo**: Builds the [demo](#-demo) and plays it with real containers: outage, failover, alert and the return to the main server (`demo/test.sh`).
 - **Linting**: Checks the formatting and the rules in `.editorconfig` via `dotnet format --verify-no-changes`. In the CI, compiler warnings are errors.
 - **Security**: Checks all NuGet packages for known vulnerabilities, including packages that are only used by other packages. The job fails if the severity is high or critical, or if the packages cannot be checked.

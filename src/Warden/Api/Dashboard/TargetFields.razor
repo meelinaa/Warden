@@ -1,0 +1,60 @@
+@{
+    MonitorTargetType? type = new MonitorTargetConfig { Type = Target.Type }.GetTargetType();
+    string id = Title.Replace(" ", "-", StringComparison.Ordinal).ToLowerInvariant();
+}
+<fieldset class="target">
+    <legend>@Title</legend>
+
+    <label for="@id-type">Type</label>
+    <InputSelect TValue="string" id="@($"{id}-type")" @bind-Value="Target.Type">
+        @foreach (MonitorTargetType option in Types)
+        {
+            <option value="@option">@Describe(option)</option>
+        }
+    </InputSelect>
+
+    @if (type is MonitorTargetType.WindowsService or MonitorTargetType.Docker)
+    {
+        <label for="@id-name">@(type == MonitorTargetType.Docker ? "Name of the container" : "Name of the Windows service")</label>
+        <InputText id="@($"{id}-name")" @bind-Value="Target.Name" autocomplete="off" spellcheck="false" />
+    }
+
+    @if (type is not MonitorTargetType.None)
+    {
+        <label for="@id-url">@(type == MonitorTargetType.Ping ? "URL that must answer" : "Additional URL that must answer (optional)")</label>
+        <InputText id="@($"{id}-url")" @bind-Value="Target.HealthCheckUrl" type="url" placeholder="http://localhost:5001/health" autocomplete="off" spellcheck="false" />
+        <p class="hint">A success status code within 5 seconds counts as healthy.</p>
+    }
+    else
+    {
+        <p class="hint">Warden only restarts the main service when it fails.</p>
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public TargetInput Target { get; set; } = default!;
+
+    /// <summary>
+    /// Only a fallback may be None.
+    /// </summary>
+    [Parameter]
+    public bool AllowNone { get; set; }
+
+    /// <summary>
+    /// Windows services are only offered on Windows, because Warden cannot use them elsewhere.
+    /// </summary>
+    private IEnumerable<MonitorTargetType> Types => Enum.GetValues<MonitorTargetType>()
+        .Where(option => (option != MonitorTargetType.WindowsService || OperatingSystem.IsWindows()) && (option != MonitorTargetType.None || AllowNone));
+
+    private static string Describe(MonitorTargetType type) => type switch
+    {
+        MonitorTargetType.WindowsService => "Windows service: check, start and stop",
+        MonitorTargetType.Docker => "Docker container: check, start and stop",
+        MonitorTargetType.Ping => "URL: only check",
+        _ => "None: no fallback"
+    };
+}

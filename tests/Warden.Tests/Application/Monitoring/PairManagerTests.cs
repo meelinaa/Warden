@@ -75,4 +75,33 @@ public class PairManagerTests
         // Assert
         Assert.Null(result);
     }
+
+    // [R]IGHT: Pair names are unique regardless of upper and lower case, so the API finds a pair with any spelling
+    [Fact]
+    public void Get_IgnoresUpperAndLowerCase()
+    {
+        // Arrange
+        var machine = new PairStateMachine("Shop", Mock.Of<IMonitorTarget>(), Mock.Of<IMonitorTarget>());
+        _sut.Register("Shop", machine);
+
+        // Act & Assert
+        Assert.Same(machine, _sut.Get("SHOP"));
+        Assert.Same(machine, _sut.Get("shop"));
+    }
+
+    // [R]IGHT: A pair that is no longer monitored is no longer shown
+    [Fact]
+    public void Remove_RemovesPair()
+    {
+        // Arrange
+        _sut.Register("Shop", new PairStateMachine("Shop", Mock.Of<IMonitorTarget>(), Mock.Of<IMonitorTarget>()));
+        _sut.Register("Payment", new PairStateMachine("Payment", Mock.Of<IMonitorTarget>(), Mock.Of<IMonitorTarget>()));
+
+        // Act
+        _sut.Remove("shop");
+
+        // Assert
+        Assert.Null(_sut.Get("Shop"));
+        Assert.Equal(["Payment"], _sut.GetAll().Select(machine => machine.Name));
+    }
 }

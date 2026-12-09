@@ -30,8 +30,8 @@ public class PairAlertsTests
     {
         _time.SetLocalTimeZone(TimeZoneInfo.Utc);
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((string _, string subject, string message) =>
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string _, string subject, string message, IReadOnlyList<string> _, EmailRecipientField _) =>
             {
                 if (_isMailServerDown)
                     return Task.FromException(new IOException("SMTP down"));
@@ -279,8 +279,8 @@ public class PairAlertsTests
         // Arrange: The first email only arrives when the test allows it
         var firstEmail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
-            .Returns(async (string _, string subject, string message) =>
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns(async (string _, string subject, string message, IReadOnlyList<string> _, EmailRecipientField _) =>
             {
                 await firstEmail.Task;
                 _emails.Add((subject, message));
@@ -322,7 +322,7 @@ public class PairAlertsTests
         // Arrange: The mail server does not answer
         SynchronizationContext.SetSynchronizationContext(null);
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .Returns(new TaskCompletionSource().Task);
         var sut = CreateAlerts();
         await sut.SendAsync(Crashed, "");
@@ -382,7 +382,7 @@ public class PairAlertsTests
         // Arrange
         var attempts = new ConcurrentQueue<double>();
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .Returns(() =>
             {
                 attempts.Enqueue((_time.GetUtcNow() - _time.Start).TotalMinutes);
@@ -438,7 +438,7 @@ public class PairAlertsTests
         var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = 0;
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .Returns(() =>
             {
                 _emails.Add((Crashed, ""));
@@ -462,7 +462,7 @@ public class PairAlertsTests
     {
         // Arrange
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .ThrowsAsync(new IOException("SMTP down"));
         var sut = CreateAlerts();
         await sut.SendAsync(Crashed, "");
@@ -487,7 +487,7 @@ public class PairAlertsTests
     {
         // Arrange
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .ThrowsAsync(new EmailRejectedException("The mail server has rejected the email: spam", new Exception()));
         var sut = CreateAlerts();
 
@@ -586,8 +586,8 @@ public class PairAlertsTests
             return saved.Task;
         };
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((string _, string subject, string _) => { events.Enqueue(subject); return Task.CompletedTask; });
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string _, string subject, string _, IReadOnlyList<string> _, EmailRecipientField _) => { events.Enqueue(subject); return Task.CompletedTask; });
 
         // Act
         var send = sut.SendAsync(Crashed, "");
@@ -640,7 +640,7 @@ public class PairAlertsTests
     {
         // Arrange
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>()))
+            .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .ThrowsAsync(new EmailRejectedException("spam", new Exception()));
         var sut = CreateAlerts();
 
@@ -661,7 +661,7 @@ public class PairAlertsTests
     {
         // Arrange: The summary only arrives when the test allows it
         var summarySent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _emailNotifierMock.Setup(e => e.SendAlertAsync("TestPair", Summary, It.IsAny<string>())).Returns(summarySent.Task);
+        _emailNotifierMock.Setup(e => e.SendAlertAsync("TestPair", Summary, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>())).Returns(summarySent.Task);
         var sut = CreateAlerts();
         await SendAsync(sut, Crashed, times: 5);
         await sut.SendAsync(Recovered, "");
@@ -847,5 +847,193 @@ public class PairAlertsTests
         Assert.Equal(TimeSpan.FromHours(1), await GetTimeUntilWardenGivesUpAsync(sut));
         Assert.Contains("It will not be sent again.", _logger.Entries.Last().Message);
         Assert.Empty(_outbox.UnsentEmails);
+    }
+
+    // [R]IGHT: A pair that is removed and added again begins from the start, so its next alerts are sent at once.
+    // Otherwise, a new outage could wait for the end of the old cooldown.
+    [Fact]
+    public async Task BeginAgain_SendsNextAlertsAtOnce()
+    {
+        // Arrange
+        var alerts = CreateAlerts();
+        await SendAsync(alerts, Crashed, times: 3);
+        await alerts.FlushAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        alerts.BeginAgain();
+        await SendAsync(alerts, Crashed, times: 3);
+
+        // Assert
+        Assert.Equal(Enumerable.Repeat(Crashed, 6), await GetSubjectsAsync(alerts));
+    }
+
+    // [C]ROSS-CHECK: Without beginning again, the fourth alert within the cooldown is collected
+    [Fact]
+    public async Task WithoutBeginAgain_FourthAlertIsCollected()
+    {
+        // Arrange
+        var alerts = CreateAlerts();
+        await SendAsync(alerts, Crashed, times: 3);
+        await alerts.FlushAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        await SendAsync(alerts, Crashed, times: 1);
+
+        // Assert
+        Assert.Equal(Enumerable.Repeat(Crashed, 3), await GetSubjectsAsync(alerts));
+    }
+
+    // [R]IGHT: With the emails of the pair turned off, an alert is only logged. Nothing waits in the outbox.
+    [Fact]
+    public async Task SendAsync_OnlyLogsAlert_WhenEmailsAreTurnedOff()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+        sut.GetSettings = () => new MonitorPairConfig { Name = "TestPair", SendEmails = false };
+
+        // Act
+        await SendAsync(sut, Crashed, times: 5);
+        sut.SendDueSummary();
+
+        // Assert
+        Assert.Empty(await GetSubjectsAsync(sut));
+        Assert.Empty(_outbox.UnsentEmails);
+        Assert.Equal(5, _logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.StartsWith("Alert for pair 'TestPair'", StringComparison.Ordinal)));
+        Assert.Equal(5, _logger.Entries.Count(entry => entry.Message == "The emails of pair 'TestPair' are turned off, so this alert is only logged."));
+    }
+
+    // [R]IGHT: Every attempt to send uses the current emails of the pair. An email that is still waiting goes to a corrected address,
+    // and the change ends its pause at once.
+    [Fact]
+    public async Task SendAsync_UsesCurrentEmails_AtEveryAttempt()
+    {
+        // Arrange
+        var attempts = new ConcurrentQueue<string>();
+        _emailNotifierMock
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string _, string _, string _, IReadOnlyList<string> to, EmailRecipientField _) =>
+            {
+                attempts.Enqueue(string.Join(",", to));
+                return to.Contains("typo@example.com") ? Task.FromException(new IOException("rejected")) : Task.CompletedTask;
+            });
+        var settings = new MonitorPairConfig { Name = "TestPair", EmailRecipients = ["typo@example.com"] };
+        var sut = CreateAlerts();
+        sut.GetSettings = () => settings;
+        sut.UseChangedSettings();
+
+        // Act
+        await sut.SendAsync(Crashed, "first");
+        await Wait.UntilAsync(() => _time.Waits == 1); // The first attempt has failed.
+        settings = settings.WithEmails(sendEmails: true, ["ops@example.com", "dev@example.com"]);
+        sut.UseChangedSettings();
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(["typo@example.com", "ops@example.com,dev@example.com"], attempts);
+        Assert.Equal(_time.Start, _time.GetUtcNow()); // It did not wait for the pause.
+    }
+
+    // [E]RROR: An email that is waiting for the mail server is not sent after the emails of the pair were turned off
+    [Fact]
+    public async Task WaitingEmail_IsNotSent_AfterEmailsWereTurnedOff()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var settings = new MonitorPairConfig { Name = "TestPair" };
+        var sut = CreateAlerts();
+        sut.GetSettings = () => settings;
+        sut.UseChangedSettings();
+        await sut.SendAsync(Crashed, "text");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+        _isMailServerDown = false;
+
+        // Act
+        settings = settings.WithEmails(sendEmails: false, []);
+        sut.UseChangedSettings();
+        await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Empty(_emails);
+        Assert.Empty(_outbox.UnsentEmails);
+    }
+
+    // [B]OUNDARY: Without a change, nothing is tried again before the pause is over
+    [Fact]
+    public async Task UseChangedSettings_DoesNotEndPause_WithoutChange()
+    {
+        // Arrange
+        _isMailServerDown = true;
+        var settings = new MonitorPairConfig { Name = "TestPair" };
+        var sut = CreateAlerts();
+        sut.GetSettings = () => settings;
+        sut.UseChangedSettings();
+        await sut.SendAsync(Crashed, "text");
+        await Wait.UntilAsync(() => _time.Waits == 1);
+
+        // Act
+        sut.UseChangedSettings();
+        await Task.Delay(100);
+
+        // Assert
+        Assert.False(sut.PendingEmails.IsCompleted);
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()), Times.Once);
+    }
+
+    // [B]OUNDARY: Without settings, for example for the last emails of a removed pair, an email goes to Smtp:ToEmail
+    [Fact]
+    public async Task SendAsync_SendsToDefaultAddress_WithoutSettings()
+    {
+        // Arrange
+        var sut = CreateAlerts();
+
+        // Act
+        await sut.SendAsync(Crashed, "text");
+        await sut.PendingEmails;
+
+        // Assert
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.Is<IReadOnlyList<string>>(to => to.Count == 0), EmailRecipientField.To), Times.Once);
+    }
+
+    // [R]IGHT: Each email says whether its recipients see each other, as the pair says
+    [Theory]
+    [InlineData(EmailRecipientField.To)]
+    [InlineData(EmailRecipientField.Bcc)]
+    public async Task SendAsync_UsesRecipientFieldOfThePair(EmailRecipientField field)
+    {
+        // Arrange
+        var settings = new MonitorPairConfig { Name = "TestPair", EmailRecipients = ["ops@example.com", "dev@example.com"], EmailRecipientField = field };
+        var sut = CreateAlerts();
+        sut.GetSettings = () => settings;
+        sut.UseChangedSettings();
+
+        // Act
+        await sut.SendAsync(Crashed, "text");
+        await sut.PendingEmails;
+
+        // Assert
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), field), Times.Once);
+    }
+
+    // [E]RROR: Turning the emails off also stops the emails that are collected, for example the summary of repeated alerts
+    [Fact]
+    public async Task SendDueSummary_SendsNothing_AfterEmailsWereTurnedOff()
+    {
+        // Arrange: Three alerts are sent at once, three more are collected for the summary.
+        var settings = new MonitorPairConfig { Name = "TestPair" };
+        var sut = CreateAlerts();
+        sut.GetSettings = () => settings;
+        await SendAsync(sut, Crashed, times: 6);
+        await sut.PendingEmails;
+        settings = settings.WithEmails(sendEmails: false, []);
+
+        // Act
+        _time.Advance(Cooldown);
+        sut.SendDueSummary();
+        await sut.FlushAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal([Crashed, Crashed, Crashed], await GetSubjectsAsync(sut));
+        Assert.Empty(_outbox.UnsentEmails);
+        Assert.Contains(_logger.Entries, entry => entry.Message == "The emails of pair 'TestPair' are turned off, so the email \"REPEATED ALERTS\" is not sent.");
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Stateless;
+using Stateless.Reflection;
 using Warden.Domain.Monitoring;
 
 namespace Warden.Domain.StateMachine;
@@ -168,6 +169,11 @@ public class PairStateMachine
     }
 
     /// <summary>
+    /// Describes all states and the changes that are allowed between them. Tests compare it with the sketch in the dashboard.
+    /// </summary>
+    internal StateMachineInfo GetInfo() => _machine.GetInfo();
+
+    /// <summary>
     /// Asynchronously fires a trigger to the state machine.
     /// </summary>
     /// <param name="reason">Why the state changes. Only tests do not need it.</param>
@@ -259,9 +265,13 @@ public class PairStateMachine
     }
 
     /// <summary>
-    /// Has to be called when Warden is stopped, because nobody supervises the services after that.
+    /// Has to be called when Warden is stopped or the pair is removed, because nobody supervises the services after that.
+    /// During a recovery, the main service is stopped again, so only the fallback keeps running.
     /// </summary>
-    public Task ShutDownAsync() => CancelRecoveryAsync("Warden is being stopped, so it ends the recovery.");
+    /// <param name="isRemoved">True if the pair is removed while Warden keeps running. This only changes the reason in the history.</param>
+    public Task ShutDownAsync(bool isRemoved = false) => CancelRecoveryAsync(isRemoved
+        ? "The pair is being removed, so Warden ends the recovery."
+        : "Warden is being stopped, so it ends the recovery.");
 
     /// <summary>
     /// After a restart, an outage or a maintenance goes on. A recovery is repeated, because nobody knows

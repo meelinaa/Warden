@@ -1,0 +1,27 @@
+@using Microsoft.Extensions.Diagnostics.HealthChecks
+@using ReportStatus = Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus
+@inherits LiveComponent
+@inject HealthCheckService HealthChecks
+
+@* Shows whether Warden itself works, like /health. A service that is down is not a problem of Warden. *@
+<span class="warden-health @_cssClass" title="@_problem" role="status">@_text</span>
+
+@code {
+    private string _cssClass = "";
+    private string _text = "Checking Warden…";
+    private string? _problem;
+
+    /// <inheritdoc/>
+    protected override async Task OnRefreshAsync()
+    {
+        HealthReport report = await HealthChecks.CheckHealthAsync();
+        string problems = string.Join(" ", report.Entries.Values.Select(entry => entry.Description).OfType<string>());
+        _problem = problems != "" ? problems : null;
+        (_cssClass, _text) = report.Status switch
+        {
+            ReportStatus.Healthy => ("ok", "Warden works"),
+            ReportStatus.Degraded => ("warn", "Warden works, with a warning"),
+            _ => ("bad", "Warden has a problem")
+        };
+    }
+}

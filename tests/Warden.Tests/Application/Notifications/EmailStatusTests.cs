@@ -1,3 +1,4 @@
+using Warden.Application.Configuration;
 using Moq;
 using Warden.Application.Notifications;
 
@@ -12,12 +13,12 @@ public class EmailStatusTests
 
     private void SetupSend(params Exception?[] results)
     {
-        var sequence = _notifierMock.SetupSequence(n => n.SendAlertAsync("Shop", "Subject", "Body"));
+        var sequence = _notifierMock.SetupSequence(n => n.SendAlertAsync("Shop", "Subject", "Body", It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()));
         foreach (var error in results)
             sequence = sequence.Returns(error is null ? Task.CompletedTask : Task.FromException(error));
     }
 
-    private async Task<Exception?> SendAsync() => await Record.ExceptionAsync(() => _sut.SendAlertAsync("Shop", "Subject", "Body"));
+    private async Task<Exception?> SendAsync() => await Record.ExceptionAsync(() => _sut.SendAlertAsync("Shop", "Subject", "Body", [], EmailRecipientField.To));
 
     // [R]IGHT: The last result counts, no matter whether it comes from a check or an email
     [Fact]

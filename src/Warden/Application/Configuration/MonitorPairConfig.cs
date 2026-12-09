@@ -40,6 +40,34 @@ public class MonitorPairConfig
     public int RecoveryDelaySeconds { get; set; } = (int)PairPolicy.Default.RecoveryDelay.TotalSeconds;
 
     /// <summary>
+    /// True if Warden sends the alerts of this pair by email. They are always written to the log.
+    /// </summary>
+    public bool SendEmails { get; set; } = true;
+
+    /// <summary>
+    /// Who receives the alerts of this pair by email. If it is empty, they go to Smtp:ToEmail.
+    /// </summary>
+    public List<string> EmailRecipients { get; set; } = [];
+
+    /// <summary>
+    /// Whether the recipients see each other (To) or not (Bcc). It also applies to Smtp:ToEmail.
+    /// </summary>
+    public EmailRecipientField EmailRecipientField { get; set; } = EmailRecipientField.To;
+
+    /// <summary>
+    /// Returns a copy with other email settings. Both share the targets, because the settings of a pair are never changed.
+    /// </summary>
+    /// <param name="field">Null: the same as before.</param>
+    public MonitorPairConfig WithEmails(bool sendEmails, IEnumerable<string> recipients, EmailRecipientField? field = null)
+    {
+        MonitorPairConfig copy = (MonitorPairConfig)MemberwiseClone();
+        copy.SendEmails = sendEmails;
+        copy.EmailRecipients = [.. recipients];
+        copy.EmailRecipientField = field ?? EmailRecipientField;
+        return copy;
+    }
+
+    /// <summary>
     /// Returns the settings that define when the pair switches between its targets.
     /// </summary>
     public PairPolicy ToPolicy() => new()

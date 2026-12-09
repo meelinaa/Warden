@@ -32,6 +32,7 @@ public abstract class MonitoringTests : IDisposable
     protected readonly FakeHistoryStore _historyStore = new();
     protected readonly FakeCheckpointStore _checkpointStore = new();
     protected readonly CapturingLogger<PairRunner> _logger = new();
+    protected readonly StatusFeed _feed = new();
 
     /// <summary>
     /// The subjects of all emails in the order in which they were sent.
@@ -47,8 +48,8 @@ public abstract class MonitoringTests : IDisposable
     {
         _settings = new MonitorSettings { MonitorPairs = [_pair] };
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((string _, string subject, string _) => { _subjects.Enqueue(subject); return Task.CompletedTask; });
+            .Setup(e => e.SendAlertAsync("TestPair", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string _, string subject, string _, IReadOnlyList<string> _, EmailRecipientField _) => { _subjects.Enqueue(subject); return Task.CompletedTask; });
     }
 
     /// <summary>
@@ -85,7 +86,7 @@ public abstract class MonitoringTests : IDisposable
         History = new PairHistory(_historyStore, NullLogger<PairHistory>.Instance);
         Checkpoints = new Checkpoints(_checkpointStore, NullLogger<Checkpoints>.Instance, time ?? TimeProvider.System);
         return new PairRunnerFactory(Options.Create(_settings), _targetFactoryMock.Object, _pairManager,
-            emailNotifier ?? _emailNotifierMock.Object, _maintenanceMode, History, Checkpoints, _logger, time ?? TimeProvider.System);
+            emailNotifier ?? _emailNotifierMock.Object, _maintenanceMode, History, Checkpoints, _feed, _logger, time ?? TimeProvider.System);
     }
 
     /// <summary>

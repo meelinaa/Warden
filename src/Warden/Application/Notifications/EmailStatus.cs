@@ -1,3 +1,5 @@
+using Warden.Application.Configuration;
+
 namespace Warden.Application.Notifications;
 
 /// <summary>
@@ -13,8 +15,8 @@ public class EmailStatus(IEmailNotifier notifier) : IEmailNotifier
     public string? Problem => _problem;
 
     /// <inheritdoc/>
-    public Task SendAlertAsync(string pairName, string subject, string message)
-        => RememberResultAsync(() => notifier.SendAlertAsync(pairName, subject, message));
+    public Task SendAlertAsync(string pairName, string subject, string message, IReadOnlyList<string> recipients, EmailRecipientField field)
+        => RememberResultAsync(() => notifier.SendAlertAsync(pairName, subject, message, recipients, field));
 
     /// <inheritdoc/>
     public Task CheckConnectionAsync(CancellationToken ct) => RememberResultAsync(() => notifier.CheckConnectionAsync(ct));

@@ -1,0 +1,18 @@
+@* All states of a pair, with the current one highlighted. A pair without a fallback goes to MainDown instead of FallbackActive. *@
+<ol class="state-path" aria-label="States of the pair">
+    @foreach (StateInfo info in StateInfo.All)
+    {
+        bool isCurrent = info.State == Current;
+        <li class="@(isCurrent ? "current" : "")" aria-current="@(isCurrent ? "step" : null)">
+            <StateBadge State="info.State" />
+        </li>
+    }
+</ol>
+
+@code {
+    /// <summary>
+    /// Null if the pair is not monitored.
+    /// </summary>
+    [Parameter]
+    public PairState? Current { get; set; }
+}

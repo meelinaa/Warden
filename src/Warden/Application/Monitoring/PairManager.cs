@@ -9,7 +9,10 @@ namespace Warden.Application.Monitoring;
 /// </summary>
 public class PairManager
 {
-    private readonly ConcurrentDictionary<string, PairStateMachine> _machines = new();
+    /// <summary>
+    /// Pair names are unique regardless of upper and lower case, so the API finds a pair with any spelling.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, PairStateMachine> _machines = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Registers a new StateMachine for a monitor pair.
@@ -17,6 +20,14 @@ public class PairManager
     public void Register(string pairName, PairStateMachine stateMachine)
     {
         _machines.AddOrUpdate(pairName, stateMachine, (_, _) => stateMachine);
+    }
+
+    /// <summary>
+    /// Removes the StateMachine of a pair that is no longer monitored.
+    /// </summary>
+    public void Remove(string pairName)
+    {
+        _machines.TryRemove(pairName, out _);
     }
 
     /// <summary>

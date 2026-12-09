@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes Warden like in production, starts it and checks that it really monitors something.
+# Publishes Warden like in production, starts it and checks that it really monitors something and shows it in the dashboard.
 # The only pair checks Warden itself, so this test neither starts nor stops anything else.
 # There is no mail server, so Warden also has to report this. Finally, Warden is restarted and must still know its history.
 # It works on Windows (Git Bash) and Linux.
@@ -79,6 +79,11 @@ wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'
 wait_for /health/ready '{"status":"Healthy","problem":null} 200'
 wait_for /health '{"status":"Degraded","problem":"No emails can be sent: '
 wait_for /api/v1/pairs/Warden/history '"from":"Startup","to":"Healthy","reason":"The main service is running."'
+wait_for / 'Monitored pairs'
+wait_for /dashboard.css '.state-healthy'
+
+# The pair from appsettings.json is now saved with the other data. From now on, it is managed in the dashboard.
+grep -q '"Name": "Warden"' "$folder/app/data/pairs.json" || fail "data/pairs.json does not contain the pair."
 
 # The history is saved after a second. On Windows, "kill" then ends Warden at once, like a crash. On Linux, Warden ends normally.
 for _ in $(seq 10); do
@@ -87,5 +92,10 @@ for _ in $(seq 10); do
 done
 stop_warden
 start_warden
-wait_for /api/v1/pairs/Warden/history '"from":"Healthy","to":"Startup","reason":"Warden has been restarted."'
+# The history shows the time without monitoring as Startup. After a crash, Warden only adds this change after the restart.
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) stopped='Warden did not record its stop' ;;
+    *) stopped='Warden has been stopped.' ;;
+esac
+wait_for /api/v1/pairs/Warden/history "\"from\":\"Healthy\",\"to\":\"Startup\",\"reason\":\"$stopped"
 wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'

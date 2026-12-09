@@ -1,0 +1,7 @@
+@{ StateInfo info = StateInfo.Get(State); }
+<span class="state state-@info.CssClass" title="@info.Description">@State</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public PairState State { get; set; }
+}

@@ -108,9 +108,10 @@ public class PairStateMachineReasonTests : PairSimulation
 
     // [R]IGHT: The reasons show who has ended the recovery
     [Theory]
-    [InlineData(false, "Recovering -> FallbackActive: Warden is being stopped, so it ends the recovery.")]
-    [InlineData(true, "Recovering -> FallbackActive: The maintenance mode has been turned on, so Warden ends the recovery.")]
-    public async Task StateChanges_ExplainTheEndOfTheRecovery(bool isMaintenance, string expected)
+    [InlineData("stop", "Recovering -> FallbackActive: Warden is being stopped, so it ends the recovery.")]
+    [InlineData("removal", "Recovering -> FallbackActive: The pair is being removed, so Warden ends the recovery.")]
+    [InlineData("maintenance", "Recovering -> FallbackActive: The maintenance mode has been turned on, so Warden ends the recovery.")]
+    public async Task StateChanges_ExplainTheEndOfTheRecovery(string cause, string expected)
     {
         // Arrange
         var machine = await CreateHealthyPairAsync(Policy with { RecoveryThreshold = 100 });
@@ -120,7 +121,12 @@ public class PairStateMachineReasonTests : PairSimulation
         _stateChanges.Clear();
 
         // Act
-        await (isMaintenance ? machine.SetMaintenanceAsync(true) : machine.ShutDownAsync());
+        await (cause switch
+        {
+            "maintenance" => machine.SetMaintenanceAsync(true),
+            "removal" => machine.ShutDownAsync(isRemoved: true),
+            _ => machine.ShutDownAsync()
+        });
 
         // Assert
         Assert.Equal(expected, Changes.First());

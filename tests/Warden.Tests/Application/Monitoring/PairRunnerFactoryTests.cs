@@ -94,12 +94,12 @@ public class PairRunnerFactoryTests : MonitoringTests
         });
         var emails = new List<(string, string, string)>();
         _emailNotifierMock
-            .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((string pair, string subject, string text) => { emails.Add((pair, subject, text)); return Task.CompletedTask; });
+            .Setup(e => e.SendAlertAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
+            .Returns((string pair, string subject, string text, IReadOnlyList<string> _, EmailRecipientField _) => { emails.Add((pair, subject, text)); return Task.CompletedTask; });
         var factory = await CreateFactoryAfterRestartAsync(time);
 
         // Act
-        factory.SendEmailsOfRemovedPairs();
+        factory.SendEmailsOfRemovedPairs([_pair.Name]);
         for (var i = 0; i < 500 && _checkpointStore.State.Pairs.ContainsKey("Old name"); i++)
         {
             await Task.Delay(10); // The emails are sent in the background.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plays the demo automatically, with real containers: The main server fails, the fallback takes over,
-# and Warden returns to the main server. It also checks the emails.
+# and Warden returns to the main server. It also checks the emails and the dashboard.
 # If the demo is already running, it starts again. At the end, all containers of the demo are removed.
 #
 # Usage: bash demo/test.sh
@@ -34,6 +34,14 @@ fallback_container() {
     docker inspect --format '{{.State.Status}}' warden-demo-fallback || true
 }
 
+# The dashboard updates itself only with the script of Blazor, so its page alone is not enough
+dashboard() {
+    local page script
+    page=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8092/ || true)
+    script=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8092/_framework/blazor.web.js || true)
+    echo "page $page, script $script"
+}
+
 # Usage: wait_for <seconds> <expected text> <command>
 wait_for() {
     local actual="" start=$SECONDS
@@ -56,6 +64,7 @@ echo "--- Normal operation"
 wait_for 60 main shop
 wait_for 60 Healthy state
 wait_for 5 exited fallback_container
+wait_for 5 "page 200, script 200" dashboard
 
 echo "--- The main server fails"
 docker kill warden-demo-main

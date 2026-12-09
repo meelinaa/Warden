@@ -30,6 +30,21 @@ public sealed class FakeSmtpServer : IAsyncDisposable
 
     public bool RejectsEmails { get; init; }
 
+    /// <summary>
+    /// Addresses that the server does not know. It rejects them like a real server (550).
+    /// </summary>
+    public IReadOnlyList<string> UnknownRecipients { get; init; } = [];
+
+    /// <summary>
+    /// Addresses that the server only rejects for now, for example because of greylisting (450).
+    /// </summary>
+    public IReadOnlyList<string> BusyRecipients { get; init; } = [];
+
+    /// <summary>
+    /// Every address that a client has asked for, whether the server knows it or not.
+    /// </summary>
+    public ConcurrentQueue<string> Recipients { get; } = new();
+
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public X509Certificate2 Certificate { get; } = CreateCertificate();
@@ -103,6 +118,13 @@ public sealed class FakeSmtpServer : IAsyncDisposable
                         email.Append(emailLine).Append('\n');
                     Received.Enqueue($"{prefix}EMAIL {email}");
                     await WriteLineAsync(stream, RejectsEmails ? "554 looks like spam" : "250 accepted", ct);
+                    break;
+
+                case "RCPT": // "RCPT TO:<name@example.com>"
+                    var recipient = line[(line.IndexOf('<') + 1)..line.IndexOf('>')];
+                    Recipients.Enqueue(recipient);
+                    await WriteLineAsync(stream, UnknownRecipients.Contains(recipient) ? "550 5.1.1 unknown user"
+                        : BusyRecipients.Contains(recipient) ? "450 4.2.0 greylisted, try again later" : "250 ok", ct);
                     break;
 
                 case "QUIT":

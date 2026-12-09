@@ -18,11 +18,28 @@ namespace Warden.Tests.Application.Monitoring;
 public class WorkerTests : MonitoringTests
 {
     private readonly CapturingLogger<Worker> _workerLogger = new();
+    private readonly CapturingLogger<PairSupervisor> _supervisorLogger = new();
+    private readonly PairCatalog _catalog;
     private readonly Worker _sut;
 
     public WorkerTests()
     {
-        _sut = new Worker(Options.Create(_settings), CreateFactory(), _workerLogger);
+        // The pairs are checked when Warden starts, so the main service needs a valid type. Its target is not real.
+        _pair.Main = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://test.local/main" };
+        var factory = CreateFactory();
+        var supervisor = new PairSupervisor(factory, _pairManager, Checkpoints!, _feed, _supervisorLogger);
+        _catalog = new PairCatalog(new FakePairStore(), supervisor, Options.Create(_settings), new MonitorSettingsValidator(isWindows: true), _feed,
+            NullLogger<PairCatalog>.Instance);
+        _sut = new Worker(_catalog, supervisor, factory, _workerLogger);
+    }
+
+    /// <summary>
+    /// Starts the worker like the host: The pairs have been loaded before.
+    /// </summary>
+    private async Task StartWorkerAsync()
+    {
+        await _catalog.LoadAsync(CancellationToken.None);
+        await _sut.StartAsync(CancellationToken.None);
     }
 
     /// <summary>
@@ -31,7 +48,7 @@ public class WorkerTests : MonitoringTests
     private static MonitorPairConfig CreateOtherPair() => new()
     {
         Name = "OtherPair",
-        Main = new MonitorTargetConfig { Type = "none" },
+        Main = new MonitorTargetConfig { Type = "Ping", HealthCheckUrl = "http://test.local/other" },
         Fallback = new MonitorTargetConfig { Type = "none" }
     };
 
@@ -43,7 +60,7 @@ public class WorkerTests : MonitoringTests
         UseTargets(new FakeMonitorTarget(HealthStatus.Running), new FakeMonitorTarget(HealthStatus.Stopped));
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await Wait.UntilAsync(() => Snapshot?.LastCheckedAt is not null);
         await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -67,7 +84,7 @@ public class WorkerTests : MonitoringTests
         UseTargets(new FakeMonitorTarget(HealthStatus.Running), new NoOpMonitor());
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await Wait.UntilAsync(() => Snapshot?.LastCheckedAt is not null);
         await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -96,7 +113,7 @@ public class WorkerTests : MonitoringTests
         UseTargets(new FakeMonitorTarget(HealthStatus.Running), new NoOpMonitor());
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await Wait.UntilAsync(() => isBlocked.IsSet && Snapshot?.LastCheckedAt is not null);
         var blockedSnapshot = _pairManager.Get("OtherPair")?.Snapshot;
         mayContinue.Set();
@@ -120,12 +137,12 @@ public class WorkerTests : MonitoringTests
         await Checkpoints!.LoadAsync(CancellationToken.None);
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await Wait.UntilAsync(() => _emailNotifierMock.Invocations.Count > 0);
         await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
-        _emailNotifierMock.Verify(e => e.SendAlertAsync("Old name", "SERVICE RECOVERED", "text"), Times.Once);
+        _emailNotifierMock.Verify(e => e.SendAlertAsync("Old name", "SERVICE RECOVERED", "text", It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()), Times.Once);
     }
 
     // [E]RROR: Stopping Warden while a health check is running must not stop a healthy service
@@ -144,7 +161,7 @@ public class WorkerTests : MonitoringTests
         UseTargets(main, fallback);
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await handler.WaitForRequestAsync();
         await _sut.StopAsync(CancellationToken.None);
 
@@ -154,6 +171,7 @@ public class WorkerTests : MonitoringTests
         Assert.Equal(PairState.Startup, Snapshot?.State); // The first check has no result.
         Assert.DoesNotContain(_logger.Entries, e => e.Level >= LogLevel.Error);
         Assert.DoesNotContain(_workerLogger.Entries, e => e.Level >= LogLevel.Error);
+        Assert.DoesNotContain(_supervisorLogger.Entries, e => e.Level >= LogLevel.Error);
     }
 
     // [E]RROR: If Warden is stopped during a failover, the failover is completed. Otherwise, no service would be running.
@@ -172,7 +190,7 @@ public class WorkerTests : MonitoringTests
         _pair.FailureThreshold = 1;
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
         await stopRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var stopTask = _sut.StopAsync(CancellationToken.None);
         var (stoppedDuringFailover, startsDuringStop) = (stopTask.IsCompleted, fallback.Starts);
@@ -185,7 +203,8 @@ public class WorkerTests : MonitoringTests
         mainMock.Verify(m => m.StopAsync(It.Is<CancellationToken>(ct => !ct.CanBeCanceled)), Times.Once);
     }
 
-    // [B]OUNDARY: Without pairs, Warden is running but monitors nothing. This must not go unnoticed.
+    // [B]OUNDARY: Without pairs, Warden is running but monitors nothing. This must not go unnoticed. It keeps running,
+    // because pairs can be added in the dashboard.
     [Fact]
     public async Task ExecuteAsync_LogsWarning_WhenNoPairsAreConfigured()
     {
@@ -193,30 +212,34 @@ public class WorkerTests : MonitoringTests
         _settings.MonitorPairs.Clear();
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
-        await _sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+        await StartWorkerAsync();
+        var isRunning = !_sut.ExecuteTask!.IsCompleted;
+        await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
         Assert.Contains("No pairs are configured", Assert.Single(_workerLogger.Entries, e => e.Level == LogLevel.Warning).Message);
+        Assert.True(isRunning);
+        Assert.True(_sut.ExecuteTask.IsCompletedSuccessfully);
     }
 
     // [E]RROR: A pair that cannot be monitored is reported at once, the other pairs keep running
     [Fact]
-    public async Task ExecuteAsync_ReportsInvalidPairImmediately_AndKeepsMonitoringOthers()
+    public async Task ExecuteAsync_ReportsPairThatCannotBeMonitoredImmediately_AndKeepsMonitoringOthers()
     {
         // Arrange
-        var invalidPair = new MonitorPairConfig { Name = "InvalidPair", Main = new MonitorTargetConfig { Type = "Dokcer" } };
+        var invalidPair = CreateOtherPair();
+        invalidPair.Name = "InvalidPair";
         _settings.MonitorPairs.Insert(0, invalidPair);
-        _targetFactoryMock.Setup(f => f.Create(invalidPair.Main)).Throws(new NotSupportedException("Target type 'Dokcer' is not supported."));
+        _targetFactoryMock.Setup(f => f.Create(invalidPair.Main)).Throws(new NotSupportedException("This target cannot be created."));
         UseTargets(new NoOpMonitor(), new NoOpMonitor());
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
-        await Wait.UntilAsync(() => _workerLogger.Entries.Any(e => e.Level == LogLevel.Critical));
+        await StartWorkerAsync();
+        await Wait.UntilAsync(() => _supervisorLogger.Entries.Any(e => e.Level == LogLevel.Critical));
         await Wait.UntilAsync(() => Snapshot?.MainHealth is not null);
 
         // Assert
-        var entry = Assert.Single(_workerLogger.Entries, e => e.Level == LogLevel.Critical);
+        var entry = Assert.Single(_supervisorLogger.Entries, e => e.Level == LogLevel.Critical);
         Assert.Contains("InvalidPair", entry.Message);
         Assert.IsType<NotSupportedException>(entry.Exception);
         Assert.Null(_pairManager.Get("InvalidPair")); // The API must not show a pair that is not monitored
@@ -233,7 +256,7 @@ public class WorkerTests : MonitoringTests
         _targetFactoryMock.Setup(f => f.Create(It.IsAny<MonitorTargetConfig>())).Throws(new NotSupportedException("not supported"));
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await StartWorkerAsync();
 
         // Assert
         await Assert.ThrowsAsync<NotSupportedException>(() => _sut.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));

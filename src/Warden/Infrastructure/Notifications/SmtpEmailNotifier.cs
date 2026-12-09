@@ -36,14 +36,15 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// Initializes a new instance of the SmtpEmailNotifier class.
     /// Configures the Polly pipeline that repeats a failed attempt.
     /// </summary>
-    /// <param name="clientFactory">Creates the client for each attempt. Only tests need to replace it.</param>
+    /// <param name="clientFactory">Creates the client for each attempt. Only tests need to replace it. By default, an email still goes to
+    /// all other recipients if the mail server rejects one of them.</param>
     /// <param name="timeProvider">Clock for the time limit and the pauses. Only tests need to replace it.</param>
     public SmtpEmailNotifier(IOptions<MonitorSettings> options, ILogger<SmtpEmailNotifier> logger,
         Func<ISmtpClient>? clientFactory = null, TimeProvider? timeProvider = null)
     {
         _options = options;
         _logger = logger;
-        _clientFactory = clientFactory ?? (() => new SmtpClient());
+        _clientFactory = clientFactory ?? (() => new TolerantSmtpClient(LogRejectedRecipient));
         _timeProvider = timeProvider ?? TimeProvider.System;
 
         _retries = new ResiliencePipelineBuilder { TimeProvider = _timeProvider }
@@ -70,15 +71,31 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// Retries automatically on failure according to the configured Polly pipeline.
     /// If the last retry fails as well, its error is thrown, so the caller knows that the alert has not been sent.
     /// </summary>
-    public async Task SendAlertAsync(string pairName, string subject, string message)
+    /// <param name="recipients">Who receives the email. All of them are in the same email. Empty: Smtp:ToEmail.</param>
+    /// <param name="field">With Bcc, only the mail server gets the recipients, and MailKit leaves out the Bcc field. To then contains the empty
+    /// group "undisclosed-recipients", because an email without To looks suspicious to some spam filters.</param>
+    /// <exception cref="InvalidOperationException">None of the recipients can be used. They may be corrected before the next attempt.</exception>
+    public async Task SendAlertAsync(string pairName, string subject, string message, IReadOnlyList<string> recipients, EmailRecipientField field)
     {
         SmtpSettings smtpConfig = _options.Value.Smtp;
+        MailboxAddress[] addresses = recipients.Count == 0 ? [new MailboxAddress("Admin", smtpConfig.ToEmail)] : [.. GetUsableAddresses(recipients, subject)];
+        if (addresses.Length == 0)
+            throw new InvalidOperationException($"None of the recipients can be used: {string.Join(", ", recipients)}");
 
         await _retries.ExecuteAsync(async _ =>
         {
             MimeMessage email = new();
             email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
-            email.To.Add(new MailboxAddress("Admin", smtpConfig.ToEmail));
+            if (field == EmailRecipientField.Bcc)
+            {
+                email.To.Add(new GroupAddress("undisclosed-recipients"));
+                email.Bcc.AddRange(addresses);
+            }
+            else
+            {
+                email.To.AddRange(addresses);
+            }
+
             email.Subject = $"[Warden] {pairName}: {subject}";
 
             email.Body = new TextPart(MimeKit.Text.TextFormat.Plain)
@@ -129,7 +146,8 @@ public class SmtpEmailNotifier : IEmailNotifier
         }
         catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode >= 500)
         {
-            // A 4xx code stands for a temporary problem. All other errors, for example an unknown recipient, affect every email.
+            // A 4xx code stands for a temporary problem. All other errors affect every email of the pair, also rejected recipients,
+            // which can be corrected in the dashboard. So the email is sent again later.
             throw new EmailRejectedException($"The mail server has rejected the email: {ex.Message}", ex);
         }
 
@@ -143,6 +161,29 @@ public class SmtpEmailNotifier : IEmailNotifier
             _logger.LogDebug(ex, "The connection to the mail server was not closed correctly");
         }
     }
+
+    /// <summary>
+    /// Returns the addresses that MimeKit can read. The settings are checked more simply, so an address may still be wrong. It is left out,
+    /// and the email goes to the others.
+    /// </summary>
+    private IEnumerable<MailboxAddress> GetUsableAddresses(IReadOnlyList<string> recipients, string subject)
+    {
+        foreach (string recipient in recipients)
+        {
+            if (MailboxAddress.TryParse(recipient, out MailboxAddress? address) && address.Address == recipient)
+                yield return address;
+            else
+                _logger.LogError("The address {Recipient} cannot be used for the email \"{Subject}\". Correct it in the dashboard. The other recipients still get the email.",
+                    recipient, subject);
+        }
+    }
+
+    /// <summary>
+    /// The email still goes to the other recipients. Only the log can say which address has to be corrected.
+    /// </summary>
+    private void LogRejectedRecipient(MimeMessage email, MailboxAddress recipient, SmtpResponse response)
+        => _logger.LogError("The mail server has rejected the recipient {Recipient} of the email \"{Subject}\" ({StatusCode}: {Response}). "
+            + "Correct the address in the dashboard. The other recipients still get the email.", recipient.Address, email.Subject, (int)response.StatusCode, response.Response);
 
     private static SecureSocketOptions GetSocketOptions(SmtpSecurity security) => security switch
     {

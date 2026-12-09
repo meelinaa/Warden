@@ -1,3 +1,5 @@
+using Warden.Application.Configuration;
+
 namespace Warden.Application.Notifications;
 
 /// <summary>
@@ -31,6 +33,8 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     private readonly List<UnsentEmail> _unsentEmails = [];
     private UnsentEmail? _unsentSummary; // Only until the summary is sent
     private Alert? _latestAlert;
+    private Func<MonitorPairConfig>? _getSettings;
+    private MonitorPairConfig? _lastSettings; // When the settings were last compared, to notice a change
     private TaskCompletionSource _retryNow = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -45,13 +49,29 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
     internal Task PendingEmails { get; private set; } = Task.CompletedTask;
 
     /// <summary>
-    /// Logs the alert and sends it by email, or collects it if it was repeated too often.
-    /// Does not wait for the email, so the next health checks are not delayed.
+    /// Returns the current settings of the pair. Its emails can be changed while it is monitored, so they are read for every alert
+    /// and every attempt to send an email. A waiting email is therefore not sent after the emails were turned off, and it goes
+    /// to a corrected address. Without it, every email is sent to Smtp:ToEmail. Emails are sent in the background, so they read it there.
+    /// </summary>
+    public Func<MonitorPairConfig>? GetSettings
+    {
+        get => Volatile.Read(ref _getSettings);
+        set => Volatile.Write(ref _getSettings, value);
+    }
+
+    /// <summary>
+    /// Logs the alert and sends it by email, or collects it if it was repeated too often. If the emails of the pair are turned off,
+    /// the alert is only logged. Does not wait for the email, so the next health checks are not delayed.
     /// </summary>
     public Task SendAsync(string subject, string message)
     {
         logger.LogWarning("Alert for pair '{PairName}': {Subject}. {Message}", pairName, subject, message);
-        _latestAlert = new Alert(subject, message, timeProvider.GetTimestamp(), timeProvider.GetLocalNow());
+        _latestAlert = new Alert(subject, message, timeProvider.GetTimestamp(), timeProvider.GetLocalNow()); // A later summary names the current state.
+        if (GetSettings?.Invoke() is { SendEmails: false })
+        {
+            logger.LogInformation("The emails of pair '{PairName}' are turned off, so this alert is only logged.", pairName);
+            return Task.CompletedTask;
+        }
 
         // Once alerts of this kind are collected, the next ones must not overtake them.
         bool isCollected = _collectedAlerts.Any(alert => alert.Subject == subject) || !TryUseImmediateAlert(subject);
@@ -89,6 +109,26 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
 
         foreach (UnsentEmail email in currentEmails)
             SendInBackground(email, saved: Task.CompletedTask);
+    }
+
+    /// <summary>
+    /// Begins from the start like a new pair, so the next alerts are sent at once. Has to be called when a removed pair is added again.
+    /// Emails that are still being sent are not affected. After <see cref="FlushAsync"/>, no alerts are collected any more.
+    /// </summary>
+    public void BeginAgain() => _immediateAlerts.Clear();
+
+    /// <summary>
+    /// If the emails of the pair have been changed, waiting emails are tried again at once, for example with a corrected address.
+    /// Has to be called regularly.
+    /// </summary>
+    public void UseChangedSettings()
+    {
+        MonitorPairConfig? settings = GetSettings?.Invoke();
+        if (ReferenceEquals(settings, _lastSettings))
+            return;
+
+        _lastSettings = settings;
+        EndRetryPause();
     }
 
     /// <summary>
@@ -250,16 +290,24 @@ public class PairAlerts(string pairName, TimeSpan cooldown, IEmailNotifier email
 
     /// <summary>
     /// Sends an email. The notifier itself only bridges a short problem. If it gives up, for example because
-    /// the mail server is being updated, the email is sent again later, with growing pauses.
+    /// the mail server is being updated, the email is sent again later, with growing pauses. Every attempt uses the current emails of the pair.
     /// </summary>
     private async Task SendWithRetriesAsync(UnsentEmail email, Func<bool> isTimeUp)
     {
         for (int attempt = 1; ; attempt++)
         {
             Task retryNow = Volatile.Read(ref _retryNow).Task; // Before the attempt, so a request during the attempt is not missed.
+            MonitorPairConfig? settings = GetSettings?.Invoke();
+            if (settings is { SendEmails: false })
+            {
+                logger.LogInformation("The emails of pair '{PairName}' are turned off, so the email \"{Subject}\" is not sent.", pairName, email.Subject);
+                return;
+            }
+
             try
             {
-                await emailNotifier.SendAlertAsync(pairName, email.Subject, email.Text);
+                await emailNotifier.SendAlertAsync(pairName, email.Subject, email.Text, settings?.EmailRecipients ?? [],
+                    settings?.EmailRecipientField ?? EmailRecipientField.To);
                 return;
             }
             catch (Exception ex)

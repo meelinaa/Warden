@@ -1,0 +1,76 @@
+@page "/login"
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject DashboardLogin DashboardLogin
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in · Warden</PageTitle>
+
+@* Without interactivity, because only a normal request can set the cookie of the sign-in.
+   scripts/warden.ps1 reads data-login to find out whether it has to ask for a login. *@
+<section class="login" data-login="@(DashboardLogin.IsSetUp ? "ready" : "missing")">
+    <h1>Sign in</h1>
+    @if (!DashboardLogin.IsSetUp)
+    {
+        <p class="lead">No login is set up yet. Everyone who can open the dashboard can see the pairs, but nobody can change them.</p>
+        <p>To set up a login, run this as administrator on the server: <code>.\scripts\warden.ps1 password</code></p>
+    }
+    else
+    {
+        <p class="lead">Only needed to add and remove pairs.</p>
+        <EditForm Model="Input" FormName="login" OnSubmit="SignInAsync" method="post" class="form">
+            <label for="username">Username</label>
+            <InputText id="username" @bind-Value="Input.Username" autocomplete="username" />
+            <label for="password">Password</label>
+            <InputText id="password" type="password" @bind-Value="Input.Password" autocomplete="current-password" />
+            @if (_error is not null)
+            {
+                <Errors Messages="[_error]" />
+            }
+            <div class="actions">
+                <button type="submit" class="button">Sign in</button>
+            </div>
+        </EditForm>
+    }
+</section>
+
+@code {
+    private string? _error;
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "login")]
+    private LoginInput Input { get; set; } = default!;
+
+    /// <summary>
+    /// The page that needed the sign-in.
+    /// </summary>
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    /// <inheritdoc/>
+    protected override void OnInitialized() => Input ??= new();
+
+    private async Task SignInAsync()
+    {
+        // Behind a reverse proxy on the same computer, this is the address of the browser (see Program.cs).
+        string client = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        LoginResult result = DashboardLogin.SignIn(Input.Username, Input.Password, client);
+        if (result.User is null)
+        {
+            _error = result.Error;
+            return;
+        }
+
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, result.User);
+        Navigation.NavigateTo(Display.LocalUrlOrHome(ReturnUrl));
+    }
+
+    private sealed class LoginInput
+    {
+        public string Username { get; set; } = "";
+
+        public string Password { get; set; } = "";
+    }
+}
