@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using AngleSharp.Dom;
 using Bunit;
 using Bunit.TestDoubles;
 using Microsoft.AspNetCore.Components;
@@ -87,4 +88,18 @@ public abstract class DashboardTests : BunitContext
     /// The page shows the buttons of a signed-in user, but the sign-in has expired in the meantime.
     /// </summary>
     protected void SignInWithExpiredSession() => _authorization.SetAuthorized("admin");
+
+    /// <summary>
+    /// Clicks an element of a page that updates itself. If the page did this between finding the element and the click, it would
+    /// already have replaced the element. Therefore, both steps run together on the dispatcher of the page.
+    /// </summary>
+    protected static Task ClickAsync<TPage>(IRenderedComponent<TPage> page, Func<IElement> findElement) where TPage : IComponent
+        => page.InvokeAsync(() => findElement().Click());
+
+    /// <summary>
+    /// Returns the text of an element between two clicks. If a page that updates itself was read outside of its dispatcher at the
+    /// same time, bUnit could keep the old elements, and the next click would not find its handler.
+    /// </summary>
+    protected static Task<string> ReadAsync<TPage>(IRenderedComponent<TPage> page, string selector) where TPage : IComponent
+        => page.InvokeAsync(() => page.Find(selector).TextContent);
 }

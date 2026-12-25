@@ -38,8 +38,8 @@ public class EmailAlertsTests : DashboardTests
     private static string ChosenField(IRenderedComponent<PairPage> page)
         => page.FindAll(".recipient-field button").Single(button => button.GetAttribute("aria-pressed") == "true").TextContent;
 
-    private static void Choose(IRenderedComponent<PairPage> page, string field)
-        => page.FindAll(".recipient-field button").Single(button => button.TextContent == field).Click();
+    private static Task ChooseAsync(IRenderedComponent<PairPage> page, string field)
+        => ClickAsync(page, () => page.FindAll(".recipient-field button").Single(button => button.TextContent == field));
 
     private static void Enter(IRenderedComponent<PairPage> page, string text)
     {
@@ -105,10 +105,10 @@ public class EmailAlertsTests : DashboardTests
         var page = await OpenAsync();
 
         // Act
-        page.Find(".emails button[role=switch]").Click();
+        await ClickAsync(page, () => page.Find(".emails button[role=switch]"));
         page.WaitForAssertion(() => Assert.Equal("false", page.Find(".emails [role=switch]").GetAttribute("aria-checked")));
-        var afterFirstClick = (Saved.SendEmails, page.Find(".emails .hint").TextContent);
-        page.Find(".emails button[role=switch]").Click();
+        var afterFirstClick = (Saved.SendEmails, await ReadAsync(page, ".emails .hint"));
+        await ClickAsync(page, () => page.Find(".emails button[role=switch]"));
 
         // Assert
         Assert.Equal((false, "Turned off. Warden only writes the alerts of this pair to the log."), afterFirstClick);
@@ -125,10 +125,10 @@ public class EmailAlertsTests : DashboardTests
         var before = (ChosenField(page), page.Find(".recipient-field + .hint").TextContent);
 
         // Act
-        Choose(page, "Bcc");
+        await ChooseAsync(page, "Bcc");
         page.WaitForAssertion(() => Assert.Equal("Bcc", ChosenField(page)));
-        var afterBcc = (Saved.EmailRecipientField, page.Find(".recipient-field + .hint").TextContent);
-        Choose(page, "To");
+        var afterBcc = (Saved.EmailRecipientField, await ReadAsync(page, ".recipient-field + .hint"));
+        await ChooseAsync(page, "To");
 
         // Assert
         Assert.Equal(("To", "Every recipient sees the addresses of the others."), before);
@@ -147,7 +147,7 @@ public class EmailAlertsTests : DashboardTests
         var page = await OpenAsync(EmailRecipientField.Bcc, "ops@example.com");
 
         // Act
-        Choose(page, "Bcc");
+        await ChooseAsync(page, "Bcc");
 
         // Assert
         Assert.Equal("Bcc", ChosenField(page));
@@ -181,9 +181,9 @@ public class EmailAlertsTests : DashboardTests
 
         // Act
         page.Find("#new-recipients").Input("dev@example.com");
-        page.FindAll(".add-recipient button").Single().Click();
+        await ClickAsync(page, () => page.FindAll(".add-recipient button").Single());
         page.WaitForAssertion(() => Assert.Equal(2, Recipients(page).Length));
-        page.Find("[aria-label='Remove ops@example.com']").Click();
+        await ClickAsync(page, () => page.Find("[aria-label='Remove ops@example.com']"));
 
         // Assert
         page.WaitForAssertion(() => Assert.Equal(["dev@example.com"], Recipients(page)));
@@ -219,7 +219,7 @@ public class EmailAlertsTests : DashboardTests
         var page = await OpenAsync();
 
         // Act
-        page.Find(".emails button[role=switch]").Click();
+        await ClickAsync(page, () => page.Find(".emails button[role=switch]"));
 
         // Assert
         page.WaitForAssertion(() => Assert.Equal("Your sign-in has expired. Sign in again to change the emails.", page.Find(".emails .errors").TextContent.Trim()));

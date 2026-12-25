@@ -14,8 +14,8 @@ public class PairPageTests : DashboardTests
         return Render<PairPage>();
     }
 
-    private static void Click(IRenderedComponent<PairPage> page, string text)
-        => page.FindAll("button").Single(button => button.TextContent == text).Click();
+    private static Task ClickAsync(IRenderedComponent<PairPage> page, string text)
+        => ClickAsync(page, () => page.FindAll("button").Single(button => button.TextContent == text));
 
     // [B]OUNDARY: An old link or a typing mistake
     [Fact]
@@ -82,9 +82,9 @@ public class PairPageTests : DashboardTests
         var page = Open("shop");
 
         // Act
-        Click(page, "Remove pair…");
+        await ClickAsync(page, "Remove pair…");
         var confirmation = page.Find(".danger p").TextContent;
-        Click(page, "Remove Shop");
+        await ClickAsync(page, "Remove Shop");
 
         // Assert
         Assert.Contains("so only the fallback keeps running.", confirmation);
@@ -104,8 +104,8 @@ public class PairPageTests : DashboardTests
         var page = Open("Shop");
 
         // Act
-        Click(page, "Remove pair…");
-        Click(page, "Cancel");
+        await ClickAsync(page, "Remove pair…");
+        await ClickAsync(page, "Cancel");
 
         // Assert
         Assert.Equal(["Remove pair…"], page.FindAll(".danger button").Select(button => button.TextContent));
@@ -122,8 +122,8 @@ public class PairPageTests : DashboardTests
         var page = Open("Shop");
 
         // Act
-        Click(page, "Remove pair…");
-        Click(page, "Remove Shop");
+        await ClickAsync(page, "Remove pair…");
+        await ClickAsync(page, "Remove Shop");
 
         // Assert
         page.WaitForAssertion(() => Assert.Equal("Your sign-in has expired. Sign in again to remove the pair.", page.Find(".errors").TextContent.Trim()));
@@ -142,8 +142,8 @@ public class PairPageTests : DashboardTests
         _store.SaveError = new IOException("Access denied.");
 
         // Act
-        Click(page, "Remove pair…");
-        Click(page, "Remove Shop");
+        await ClickAsync(page, "Remove pair…");
+        await ClickAsync(page, "Remove Shop");
 
         // Assert
         page.WaitForAssertion(() => Assert.Equal("The pairs cannot be saved (Access denied.). Nothing has changed.", page.Find(".errors").TextContent.Trim()));
@@ -162,8 +162,8 @@ public class PairPageTests : DashboardTests
         var page = Open("Shop");
 
         // Act
-        Click(page, "Remove pair…");
-        Click(page, "Remove Shop");
+        await ClickAsync(page, "Remove pair…");
+        await ClickAsync(page, "Remove Shop");
 
         // Assert
         page.WaitForAssertion(() => Assert.StartsWith("Removing…", page.Find(".danger p").TextContent));
