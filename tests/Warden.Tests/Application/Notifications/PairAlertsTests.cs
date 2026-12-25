@@ -638,7 +638,9 @@ public class PairAlertsTests
     [Fact]
     public async Task Outbox_DoesNotContainRejectedEmails()
     {
-        // Arrange
+        // Arrange: The email is only sent after the test has looked into the outbox
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _outbox.OnSave = () => saved.Task;
         _emailNotifierMock
             .Setup(e => e.SendAlertAsync("TestPair", Crashed, It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<EmailRecipientField>()))
             .ThrowsAsync(new EmailRejectedException("spam", new Exception()));
@@ -647,6 +649,7 @@ public class PairAlertsTests
         // Act
         await sut.SendAsync(Crashed, "");
         var atFirst = _outbox.UnsentEmails;
+        saved.SetResult();
         await sut.PendingEmails.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
