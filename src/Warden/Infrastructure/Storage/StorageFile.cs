@@ -26,7 +26,7 @@ internal static class StorageFile
     /// </summary>
     public static async Task ReplaceAsync(string path, Func<Stream, Task> writeAsync)
     {
-        CreateFolder(path);
+        CreateFolderOf(path);
         string temporaryPath = path + ".tmp";
 
         await using (FileStream stream = new(temporaryPath, FileMode.Create, FileAccess.Write))
@@ -38,5 +38,20 @@ internal static class StorageFile
         File.Move(temporaryPath, path, overwrite: true);
     }
 
-    public static void CreateFolder(string path) => Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+    /// <summary>
+    /// Creates the folder of a file if it does not exist yet.
+    /// </summary>
+    public static void CreateFolderOf(string path) => CreateFolder(Path.GetDirectoryName(Path.GetFullPath(path))!);
+
+    /// <summary>
+    /// Creates a folder if it does not exist yet. On Linux, only the account of Warden can open it. On Windows, it has the rights
+    /// of the folder above it, and scripts/warden.ps1 protects it. <see cref="DataFolderCheck"/> warns if it is not protected.
+    /// </summary>
+    public static void CreateFolder(string folder)
+    {
+        if (OperatingSystem.IsWindows())
+            Directory.CreateDirectory(folder);
+        else
+            Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
 }

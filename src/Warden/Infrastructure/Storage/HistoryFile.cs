@@ -37,7 +37,7 @@ public sealed class HistoryFile(string path, ILogger<HistoryFile> logger) : IHis
     /// <inheritdoc/>
     public async Task AppendAsync(IEnumerable<HistoryEntry> entries)
     {
-        StorageFile.CreateFolder(path);
+        StorageFile.CreateFolderOf(path);
         // Without a buffer, nothing can be written after an error when the file is closed.
         await using FileStream stream = new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, bufferSize: 0);
         long oldLength = stream.Length;

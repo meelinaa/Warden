@@ -1,6 +1,7 @@
 using Warden.Application.Monitoring;
 using Warden.Application.Notifications;
 using Warden.Application.Storage;
+using Warden.Infrastructure.Storage;
 
 namespace Warden.Setup;
 
@@ -28,6 +29,7 @@ public static class HostingSetup
         // The host starts these services in this order and stops them in the reverse order. The worker therefore finds everything
         // that was saved before the restart, and its last changes are still saved when Warden is stopped.
         // So they stay together here, although they belong to different topics.
+        builder.Services.AddHostedService(services => services.GetRequiredService<DataFolderCheck>());
         builder.Services.AddHostedService<StorageWriter>();
         builder.Services.AddHostedService<PairCatalogLoader>();
         builder.Services.AddHostedService<Worker>();

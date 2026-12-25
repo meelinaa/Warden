@@ -19,9 +19,11 @@
       logs         Shows the end of the newest log file. With -Follow, new lines are shown as well.
       maintenance  Shows which pairs are in maintenance mode, or turns it on (-On) or off (-Off) for a pair (-Pair, * for all).
       password     Sets up the login of the dashboard (-User). Only someone who is signed in can add and remove pairs there.
+      protect      Protects the folder data, so only administrators and the account that runs Warden can open its files.
+                   For the Windows service, start, restart and password do this as well if the folder is not protected yet.
 
-    The script only reads from Warden's API and log files, writes maintenance.txt and appsettings.Production.json,
-    and starts or stops Warden itself. It never starts or stops the monitored services.
+    The script only reads from Warden's API and log files, writes maintenance.txt and appsettings.Production.json, protects
+    the folder data, and starts or stops Warden itself. It never starts or stops the monitored services.
 
 .PARAMETER Folder
     The folder of Warden.exe. By default, the folder of the Windows service, or C:\Program Files\Warden. If Warden is not installed
@@ -54,12 +56,15 @@
     .\scripts\warden.ps1 password -User admin
 
 .EXAMPLE
+    .\scripts\warden.ps1 protect
+
+.EXAMPLE
     .\scripts\warden.ps1 start -Folder D:\Tools\Warden
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'watch', 'start', 'stop', 'restart', 'history', 'logs', 'maintenance', 'password')]
+    [ValidateSet('status', 'watch', 'start', 'stop', 'restart', 'history', 'logs', 'maintenance', 'password', 'protect')]
     [string]$Command = 'start',
 
     [string]$Folder,
@@ -378,6 +383,7 @@ function Start-Warden($installation) {
             Request-DashboardLogin $installation
             return
         }
+        Protect-ServiceData $installation
         try {
             Start-Service -Name $ServiceName
         }
@@ -789,8 +795,84 @@ function Save-DashboardLogin($installation, [string]$name, [string]$hash) {
         Write-Host "Make sure that only you and administrators can read $path." -ForegroundColor Yellow
     }
 
+    Protect-ServiceData $installation
+
     Write-Host "The login of the dashboard has been saved in $path." -ForegroundColor Green
     Write-Host "Warden uses it within a minute, without a restart. Sign in at $($installation.Url)/login"
+}
+
+# ---------- rights of the folder data ----------
+
+function Get-WardenAccount($installation) {
+    if (-not $installation.Service) {
+        return '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    }
+    # For example LocalSystem, NT AUTHORITY\NetworkService, NT SERVICE\WardenMonitor, DOMAIN\name or .\name
+    $name = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").StartName
+    if (-not $name -or $name -eq 'LocalSystem') {
+        return '*S-1-5-18'
+    }
+    return $name -replace '^\.\\', "$env:COMPUTERNAME\"
+}
+
+function Set-Rights([string]$path) {
+    & icacls.exe $path $args /q | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "The rights of $path cannot be changed (icacls: exit code $LASTEXITCODE). Start PowerShell as administrator."
+    }
+}
+
+function Protect-Data($installation) {
+    if (-not (Test-Path -LiteralPath $installation.Folder)) {
+        throw "$($installation.Folder) does not exist. Name the folder of Warden with -Folder."
+    }
+    $path = Join-Path $installation.Folder 'data'
+    $account = Get-WardenAccount $installation
+    try {
+        New-Item -ItemType Directory -Path $path -Force | Out-Null
+    }
+    catch {
+        throw "$path cannot be created ($($_.Exception.GetBaseException().Message)). Start PowerShell as administrator."
+    }
+
+    # First, administrators, LocalSystem and the account of Warden get full access. Then, the rights of the folder above no longer apply.
+    # The names of the groups depend on the language of Windows, their numbers do not.
+    Set-Rights $path '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "${account}:(OI)(CI)F"
+    Set-Rights $path '/inheritance:r'
+
+    # Groups to which every user belongs may have own rights in this folder: Everyone, Local, Network, Interactive, Anonymous,
+    # Authenticated Users, Users, Guests and the users of a domain. Every other account was added on purpose, so it is kept.
+    $everyone = '^S-1-(1-0|2-0|5-2|5-4|5-7|5-11|5-32-545|5-32-546|5-21-.+-513)$'
+    (Get-Acl -LiteralPath $path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $_ -match $everyone } | Select-Object -Unique |
+        ForEach-Object { Set-Rights $path '/remove:g' "*$_" }
+
+    Write-Host "Only administrators and the account that runs Warden can open the files in $path." -ForegroundColor Green
+}
+
+function Protect-ServiceData($installation) {
+    # Only for the Windows service, because a process can be started by different users. If the folder no longer has the rights of
+    # the folder above it, an administrator has already decided about them. Warden also has to start if this fails.
+    if (-not $installation.Service) {
+        return
+    }
+    $path = Join-Path $installation.Folder 'data'
+    if (Test-Path -LiteralPath $path) {
+        try {
+            if ((Get-Acl -LiteralPath $path).AreAccessRulesProtected) {
+                return
+            }
+        }
+        catch {
+            return # Whoever may not even read the rights cannot change them, and the folder is certainly not open for everyone.
+        }
+    }
+    try {
+        Protect-Data $installation
+    }
+    catch {
+        Write-Host "The folder data is not protected: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow
+    }
 }
 
 # ---------- main ----------
@@ -807,6 +889,7 @@ try {
         'logs' { Show-Logs $installation }
         'maintenance' { Set-Maintenance $installation }
         'password' { Set-DashboardLogin $installation }
+        'protect' { Protect-Data $installation }
     }
 }
 catch {

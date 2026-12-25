@@ -159,7 +159,7 @@ For `WindowsService` and `Docker`, a `HealthCheckUrl` is an optional additional 
 
 **Warden checks the configuration when it starts.** If something is wrong, for example a misspelled setting, it does not start, and the log says what has to be corrected. This also applies to `data/pairs.json`. The dashboard checks every new pair in the same way. Each service and each container can only be used once in all pairs. Otherwise, a healthy pair could stop a fallback that another pair needs. A name must not be `*`, begin with `#`, begin or end with a space, or contain `/`, `\` or control characters, because `maintenance.txt` and the addresses of the API could not use it.
 
-> ⚠️ **A URL with a password,** for example `https://user:password@host/health`, is saved in `data/pairs.json`. By default, every user of the computer can read this folder. Then, only allow administrators and the service to read it (run as Administrator): `icacls "C:\Program Files\Warden\data" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"`
+> ⚠️ **A URL with a password,** for example `https://user:password@host/health`, is saved in `data/pairs.json` as plain text. Make sure that the folder is protected (see [Who Can Open the Files of Warden?](#who-can-open-the-files-of-warden)).
 
 | Setting (for all pairs) | Default | Meaning |
 |-------------------------|---------|---------|
@@ -320,7 +320,7 @@ This also works after a crash or a power failure. Warden saves its state within 
 - **Damaged files:** If the saved state is damaged, Warden begins from the start and may repeat some alerts. The file may contain unsent emails, so it is kept as `checkpoint.damaged.json`. In the history, only the damaged lines are left out.
 - **Update:** Keep the folder `data` when you install a new version of Warden. Otherwise, Warden forgets all pairs.
 - **Start from the beginning:** Stop Warden and delete all files in the folder `data` that begin with `checkpoint`. They may contain unsent emails.
-- **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to change these files. Otherwise, someone could decide which services Warden starts and stops, hide an outage or send emails in Warden's name.
+- **Permissions:** The account that runs Warden needs write access to the folder `data`. Apart from it, only administrators should be able to open these files. Otherwise, someone could decide which services Warden starts and stops, hide an outage or send emails in Warden's name. [Who Can Open the Files of Warden?](#who-can-open-the-files-of-warden) describes how the folder is protected.
 
 ---
 
@@ -413,10 +413,9 @@ dotnet publish ./src/Warden/Warden.csproj -c Release -r win-x64 --self-contained
 
 # 2. Install. The path contains a space, so it must be in quotes inside the single quotes.
 New-Service -Name "WardenMonitor" -BinaryPathName '"C:\Program Files\Warden\Warden.exe"' -DisplayName "Warden Monitor Service" -StartupType Automatic
-Start-Service "WardenMonitor"
 
-# 3. Set up the login of the dashboard, then add the pairs at http://localhost:5000
-.\scripts\warden.ps1 password -User admin
+# 3. Protect the folder "data", start the service and set up the login of the dashboard. Then add the pairs at http://localhost:5000
+.\scripts\warden.ps1 start
 ```
 
 > ⚠️ **Only administrators may change files in this folder.** The service has full access to the computer (`LocalSystem`). Whoever can replace `Warden.exe` gets the same access, and whoever can change the settings decides which services Warden starts and stops. `C:\Program Files` is protected by default. A new folder directly on `C:\`, for example `C:\Warden`, is not: By default, every signed-in user can change files there.
@@ -439,11 +438,13 @@ If Warden is stopped while it is switching between the main service and the fall
 .\scripts\warden.ps1 maintenance -Pair OrderService -On  # Turns on the maintenance mode and waits until Warden shows it
 .\scripts\warden.ps1 maintenance -Pair OrderService -Off
 .\scripts\warden.ps1 password -User admin                # Sets up the login of the dashboard
+.\scripts\warden.ps1 protect                             # Only administrators and Warden can open the folder data
 ```
 
 - Starting and stopping the Windows service and changing `maintenance.txt` in `C:\Program Files\Warden` usually need a PowerShell that runs as administrator.
 - If PowerShell does not run scripts, use `powershell -ExecutionPolicy Bypass -File .\scripts\warden.ps1 status`.
 - Without a command, the script starts Warden. The monitoring and the dashboard always run together in the same process, so there is nothing else to start. If the dashboard has no login yet, the script then asks for one.
+- For the Windows service, `start`, `restart` and `password` also protect the folder `data` if it still has the rights of the folder above it. Rights that you have set yourself are not changed.
 - The script reads the address of the API from the setting `Urls` in `appsettings.json`, otherwise it uses `http://localhost:5000`. `-Url` sets another one. `start` and `status` also show the address of the dashboard.
 - If Warden runs as a process, the script stops it with Ctrl+Break. Warden then completes a running switch and sends its last emails, like when a Windows service is stopped. The script never ends Warden by force, and it never starts or stops the monitored services.
 - If Warden does not start, for example because of a wrong setting, the script shows the reason from the log.
@@ -521,6 +522,40 @@ Example response of the history:
 - **Access from the network:** The API shows the names, the states and the history of all pairs. The reasons can contain error messages, for example if a service could not be started. The same applies to the files in the folder `data`, which also contain unsent emails and, in `pairs.json`, the URLs of the health checks. The dashboard and the API never show these URLs. Before you make it available to others, put a reverse proxy with HTTPS and a login in front of it, for example IIS or nginx. This also protects the password of the dashboard. Keep Warden itself on `localhost`, so nobody can bypass the proxy. The proxy has to pass on WebSockets, because the dashboard uses them, and the headers `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. Warden only trusts them from a proxy on the same computer. Then, the cookie of the sign-in is only sent over HTTPS, and redirects lead to the address of the proxy.
 - **Docker Socket:** Warden accesses the local Docker, through the `docker_engine` pipe on Windows and `/var/run/docker.sock` on Linux. Therefore, the service requires Administrator/root privileges. This is by design, as Warden acts as a local host orchestrator.
 
+### Who Can Open the Files of Warden?
+
+The files in the folder `data` are plain text. They contain the pairs with their URLs, the recipients of the emails and the emails that have not been sent yet, and they decide which services Warden starts and stops. **Only administrators and the account that runs Warden can therefore open this folder:**
+
+- **Windows:** `scripts/warden.ps1` protects the folder when it starts the service or sets up the login. For an existing installation, or without the service, run this as Administrator:
+
+  ```powershell
+  .\scripts\warden.ps1 protect
+  ```
+
+  Without this protection, every user of the computer can read the files in `C:\Program Files`, and in a new folder directly on `C:\`, every signed-in user can even change them.
+- **Linux:** Warden creates the folder with the mode `700`, so only its own account and `root` can open it. An existing folder keeps its mode.
+- **Check at every start:** If every user of the computer can still read or change the files, Warden writes a warning with the right command to the log. It never changes the rights on Windows itself and starts in any case, because the monitoring is more important.
+
+**Who is an administrator?** Warden has no list of its own. Windows decides this: everyone in the local group `Administrators`, in a domain also its administrators. They need a program that runs as administrator to open the files. This shows and extends the group (run as Administrator):
+
+```powershell
+Get-LocalGroupMember -SID S-1-5-32-544
+Add-LocalGroupMember -SID S-1-5-32-544 -Member "SERVER\anna"
+```
+
+Administrators can do everything on the computer, so do not add someone only because of Warden. For this, a group of your own is better. Its members can read the files, but not change them:
+
+```powershell
+New-LocalGroup -Name "Warden Readers"
+Add-LocalGroupMember -Group "Warden Readers" -Member "SERVER\anna"
+icacls "C:\Program Files\Warden\data" /grant "Warden Readers:(OI)(CI)RX"
+```
+
+`warden.ps1` keeps such a group, and Warden does not warn about it. New members have to sign in to Windows again.
+
+- **Not the same as the login of the dashboard:** Nobody needs access to these files to add or remove pairs. The [dashboard](#-dashboard) has its own username and password, which have nothing to do with the accounts of Windows.
+- **Not included:** The folder `logs` keeps its rights. It contains the names and the states of the pairs, error messages, the addresses of failed sign-ins and email addresses that the mail server has rejected. `appsettings.json` contains `ToEmail`. Passwords belong into `appsettings.Production.json`, with the rights described in [Email with Encryption and Login](#-email-with-encryption-and-login).
+
 ---
 
 ## 🔍 Troubleshooting
@@ -593,6 +628,11 @@ Example response of the history:
 - If Warden is restarted before that, it may repeat some alerts, and unsent emails may be lost (see [History and Restart](#-history-and-restart)).
 - If there is also an entry that begins with "The state can neither be saved nor deleted" or "An email for pair ... is sent, although", an old state could hide a new outage after a restart. If you have to restart Warden before the problem is solved, stop it, delete all files in the folder `data` that begin with `checkpoint`, and start it again.
 - The warning "Old entries cannot be removed from the history" is less important: All changes are still saved, and Warden tries again after the next one.
+
+### Log entry "Every user of this computer can read (or change) the files in ..."
+
+- The folder `data` is not protected. Run the command from the log entry. The warning is gone after the next start.
+- [Who Can Open the Files of Warden?](#who-can-open-the-files-of-warden) describes who has access then, and how to give it to others.
 
 ### Windows Service fails to start
 
@@ -668,6 +708,12 @@ tests
 - The dashboard has to change the list of pairs. `appsettings.json` belongs to the administrators, so Warden does not rewrite it. The pairs are in `data/pairs.json`, in the format of `MonitorPairs`.
 - A change is saved before it takes effect. If this fails, nothing changes. A removal completes a running switch before the monitoring ends, and further changes wait until then. Two runners therefore never control the same service.
 - A pair that is removed and added again keeps its alerts. Otherwise, its emails that are still being sent would be saved twice.
+
+**Rights of the folder instead of encryption or a database**
+- Warden starts without a person, so a key would have to be on the same computer. Whoever could change the encrypted files as an administrator could also read the key or replace `Warden.exe`. For all others, the rights of the folder are enough.
+- The files stay readable. In an emergency, an administrator can correct them in an editor, restore them from a backup or move them to another server.
+- A database file such as SQLite would have the same rights as the JSON files, so it would not be safer. A database server needs a password of its own, and the monitoring would depend on another service that can fail.
+- What the rights do not protect: a copy of the files, for example in a backup. Encrypt the backup or the drive for this.
 
 **A login without a user database**
 - There is one login in the settings: a username and a PBKDF2 hash of the password with a random salt and 600,000 iterations, the recommendation of OWASP. The password itself is never saved.

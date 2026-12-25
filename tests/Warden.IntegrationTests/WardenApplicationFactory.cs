@@ -41,6 +41,7 @@ public class WardenApplicationFactory : WebApplicationFactory<Program>
             services.AddSingleton<IHistoryStore>(provider => ActivatorUtilities.CreateInstance<HistoryFile>(provider, Path.Combine(folder, "history.jsonl")));
             services.AddSingleton<ICheckpointStore>(provider => ActivatorUtilities.CreateInstance<CheckpointFile>(provider, Path.Combine(folder, "checkpoint.json")));
             services.AddSingleton<IPairStore>(new PairFile(Path.Combine(folder, "pairs.json")));
+            services.AddSingleton(provider => ActivatorUtilities.CreateInstance<DataFolderCheck>(provider, folder));
         });
     }
 

@@ -1,9 +1,12 @@
 using System.Net;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Docker.DotNet;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Warden.Api.Contracts;
 using Warden.Application.Configuration;
@@ -51,6 +54,44 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
 
         // Assert
         Assert.Equal(expected, response.StatusCode);
+    }
+
+    // [R]IGHT: The admin learns from the log if every user of the computer can open the files of Warden. By default, this is
+    // the case in C:\Program Files on Windows and in a folder that was created with the usual rights on Linux.
+    [Fact]
+    public void Host_Warns_WhenEveryUserCanReadItsData()
+    {
+        // Arrange
+        var folder = Directory.CreateTempSubdirectory("warden-test-");
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var security = folder.GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                    FileSystemRights.Read, InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                folder.SetAccessControl(security);
+            }
+            else
+            {
+                folder.UnixFileMode |= UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+            }
+
+            var log = new WarningLog();
+            using var baseFactory = new WardenApplicationFactory { DataFolder = folder.FullName };
+            using var warnedFactory = baseFactory.WithWebHostBuilder(
+                builder => builder.ConfigureServices(services => services.AddSingleton<ILoggerProvider>(log)));
+
+            // Act
+            using var client = warnedFactory.CreateClient();
+
+            // Assert
+            Assert.Single(log.Entries, entry => entry.Message.StartsWith($"Every user of this computer can read the files in {folder.FullName}."));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 
     // [E]RROR: When Warden is stopped, a running failover must be completed. Windows services can need up to 3 minutes for it.
