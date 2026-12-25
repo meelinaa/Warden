@@ -15,19 +15,13 @@ namespace Warden.IntegrationTests;
 public class ConfigurationTests
 {
     /// <summary>
-    /// Returns the error that prevents the start, or null if the host starts. If it fails very quickly, WebApplicationFactory
-    /// sometimes only finds a host that has already been disposed. The real error is then lost, so the start is repeated.
+    /// Returns the error that prevents the start, or null if the host starts.
     /// </summary>
     private static Exception? GetStartError(Action<IWebHostBuilder> configure, string? dataFolder = null)
     {
-        for (var attempt = 1; ; attempt++)
-        {
-            using var baseFactory = new WardenApplicationFactory { DataFolder = dataFolder };
-            using var factory = baseFactory.WithWebHostBuilder(configure);
-            var error = Record.Exception(() => factory.CreateClient());
-            if (error is not ObjectDisposedException || attempt == 10)
-                return error;
-        }
+        using var baseFactory = new WardenApplicationFactory { DataFolder = dataFolder };
+        using var factory = baseFactory.WithWebHostBuilder(configure);
+        return Record.Exception(() => factory.CreateClient());
     }
 
     // [R]IGHT: The configuration that is delivered with Warden is valid. It contains no pairs. Otherwise, Warden would take them over at
