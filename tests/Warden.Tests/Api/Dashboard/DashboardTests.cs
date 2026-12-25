@@ -45,6 +45,7 @@ public abstract class DashboardTests : BunitContext
         Services.AddSingleton(_login);
         Services.AddSingleton<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckService>(_healthChecks);
         Services.AddSingleton(_ => Catalog); // Created later by the test
+        Services.AddDashboardViewModels();
         _authorization = AddAuthorization();
         SetRendererInfo(new RendererInfo("Server", isInteractive: true));
     }

@@ -1,9 +1,7 @@
 @page "/add"
 @attribute [Authorize]
-@inject PairCatalog Catalog
+@inject AddPairViewModel ViewModel
 @inject NavigationManager Navigation
-@inject AuthenticationStateProvider Authentication
-@inject DashboardLogin Login
 
 <PageTitle>Add pair · Warden</PageTitle>
 
@@ -16,70 +14,49 @@
     </div>
 </div>
 
-<EditForm Model="_input" FormName="add-pair" OnSubmit="AddAsync" class="form">
+<EditForm Model="ViewModel.Input" FormName="add-pair" OnSubmit="AddAsync" class="form">
     <label for="pair-name">Name of the pair</label>
-    <InputText id="pair-name" @bind-Value="_input.Name" placeholder="OrderService" autocomplete="off" />
+    <InputText id="pair-name" @bind-Value="ViewModel.Input.Name" placeholder="OrderService" autocomplete="off" />
 
     <div class="columns">
-        <TargetFields Title="Main service" Target="_input.Main" />
-        <TargetFields Title="Fallback" Target="_input.Fallback" AllowNone="true" />
+        <TargetFields Title="Main service" Target="ViewModel.Input.Main" />
+        <TargetFields Title="Fallback" Target="ViewModel.Input.Fallback" AllowNone="true" />
     </div>
 
     <details class="advanced">
         <summary>When Warden switches</summary>
         <div class="numbers">
             <label for="interval">Check every … seconds</label>
-            <InputNumber TValue="int" id="interval" @bind-Value="_input.HealthCheckIntervalSeconds" min="1" />
+            <InputNumber TValue="int" id="interval" @bind-Value="ViewModel.Input.HealthCheckIntervalSeconds" min="1" />
             <label for="failures">Failover after … failed checks in a row</label>
-            <InputNumber TValue="int" id="failures" @bind-Value="_input.FailureThreshold" min="1" />
+            <InputNumber TValue="int" id="failures" @bind-Value="ViewModel.Input.FailureThreshold" min="1" />
             <label for="successes">Stable after … successful checks in a row</label>
-            <InputNumber TValue="int" id="successes" @bind-Value="_input.RecoveryThreshold" min="1" />
+            <InputNumber TValue="int" id="successes" @bind-Value="ViewModel.Input.RecoveryThreshold" min="1" />
             <label for="pending">A changing status may last … seconds</label>
-            <InputNumber TValue="int" id="pending" @bind-Value="_input.PendingTimeoutSeconds" min="1" />
+            <InputNumber TValue="int" id="pending" @bind-Value="ViewModel.Input.PendingTimeoutSeconds" min="1" />
             <label for="delay">First return to the main service after … seconds</label>
-            <InputNumber TValue="int" id="delay" @bind-Value="_input.RecoveryDelaySeconds" min="1" />
+            <InputNumber TValue="int" id="delay" @bind-Value="ViewModel.Input.RecoveryDelaySeconds" min="1" />
         </div>
         <label class="check">
-            <InputCheckbox @bind-Value="_input.AutomaticRecovery" />
+            <InputCheckbox @bind-Value="ViewModel.Input.AutomaticRecovery" />
             Return to the main service automatically
         </label>
         <p class="hint">During the return, both services run at the same time. Turn this off if that is not possible,
             for example because both use the same port.</p>
     </details>
 
-    <Errors Messages="_errors" />
+    <Errors Messages="ViewModel.Errors" />
 
     <div class="actions">
-        <button type="submit" class="button" disabled="@_isSaving">@(_isSaving ? "Adding…" : "Add pair")</button>
+        <button type="submit" class="button" disabled="@ViewModel.IsSaving">@(ViewModel.IsSaving ? "Adding…" : "Add pair")</button>
         <a class="button quiet" href="">Cancel</a>
     </div>
 </EditForm>
 
 @code {
-    private readonly PairInput _input = new();
-    private IReadOnlyList<string> _errors = [];
-    private bool _isSaving;
-
     private async Task AddAsync()
     {
-        if (string.IsNullOrWhiteSpace(_input.Name))
-        {
-            _errors = ["Enter a name for the pair."];
-            return;
-        }
-
-        if (await SignedInUser.GetAsync(Authentication, Login) is not { } user)
-        {
-            _errors = ["Your sign-in has expired. Sign in again to add the pair."];
-            return;
-        }
-
-        _isSaving = true;
-        MonitorPairConfig pair = _input.ToConfig();
-        _errors = await Catalog.AddAsync(pair, user);
-        _isSaving = false;
-
-        if (_errors.Count == 0)
-            Navigation.NavigateTo(Display.PairLink(pair.Name));
+        if (await ViewModel.AddAsync() is { } name)
+            Navigation.NavigateTo(Display.PairLink(name));
     }
 }

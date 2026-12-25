@@ -14,6 +14,12 @@ public sealed record PairView(MonitorPairConfig Config, PairSnapshot? Snapshot, 
     public string Name => Config.Name;
 
     /// <summary>
+    /// Returns true if the last check is overdue. While Warden starts and stops services, a check can take some minutes longer.
+    /// </summary>
+    public bool IsLate(DateTimeOffset now)
+        => Snapshot?.LastCheckedAt is { } checkedAt && now - checkedAt > 2 * TimeSpan.FromSeconds(Config.HealthCheckIntervalSeconds) + TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// Returns all pairs in the order in which they were added.
     /// </summary>
     public static IReadOnlyList<PairView> GetAll(PairCatalog catalog, PairManager pairManager)

@@ -1,6 +1,6 @@
+@namespace Warden.Api.Dashboard
 @{
     PairSnapshot? snapshot = Pair.Snapshot;
-    bool isLate = snapshot?.LastCheckedAt is { } checkedAt && Now - checkedAt > 2 * TimeSpan.FromSeconds(Pair.Config.HealthCheckIntervalSeconds) + TimeSpan.FromMinutes(5);
 }
 @* The link of the name covers the whole card, so a click anywhere opens the pair. Screen readers still read a short link. *@
 <article class="card card-@(snapshot is null ? "none" : StateInfo.Get(snapshot.State).CssClass)">
@@ -43,7 +43,7 @@
     </dl>
 
     <footer>
-        <p class="checked @(isLate ? "late" : "")">Last check: @Display.Ago(snapshot?.LastCheckedAt, Now)</p>
+        <p class="checked @(Pair.IsLate(Now) ? "late" : "")">Last check: @Display.Ago(snapshot?.LastCheckedAt, Now)</p>
         @if (!Pair.Config.SendEmails)
         {
             <span class="mail-off" title="Warden only writes the alerts of this pair to the log.">Emails off</span>

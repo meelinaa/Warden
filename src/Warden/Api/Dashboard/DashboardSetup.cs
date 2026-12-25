@@ -25,6 +25,7 @@ public static class DashboardSetup
             .Bind(builder.Configuration.GetSection("Dashboard"), options => options.ErrorOnUnknownConfiguration = true)
             .ValidateOnStart();
         builder.Services.AddSingleton<DashboardLogin>();
+        builder.Services.AddDashboardViewModels();
 
         builder.Services.AddCascadingAuthenticationState();
         builder.Services.AddScoped<AuthenticationStateProvider, DashboardAuthenticationStateProvider>();
@@ -49,6 +50,17 @@ public static class DashboardSetup
                 }
             };
         });
+    }
+
+    /// <summary>
+    /// Adds the view models. Every component gets its own one, so two open pages do not influence each other.
+    /// </summary>
+    public static void AddDashboardViewModels(this IServiceCollection services)
+    {
+        services.AddTransient<AddPairViewModel>();
+        services.AddTransient<EmailAlertsViewModel>();
+        services.AddTransient<PairPageViewModel>();
+        services.AddTransient<TimelineViewModel>();
     }
 
     /// <summary>

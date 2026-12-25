@@ -55,7 +55,7 @@
 
     private async Task SignInAsync()
     {
-        // Behind a reverse proxy on the same computer, this is the address of the browser (see Program.cs).
+        // Behind a reverse proxy on the same computer, this is the address of the browser (see ReverseProxySetup.cs).
         string client = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         LoginResult result = DashboardLogin.SignIn(Input.Username, Input.Password, client);
         if (result.User is null)
@@ -66,12 +66,5 @@
 
         await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, result.User);
         Navigation.NavigateTo(Display.LocalUrlOrHome(ReturnUrl));
-    }
-
-    private sealed class LoginInput
-    {
-        public string Username { get; set; } = "";
-
-        public string Password { get; set; } = "";
     }
 }
