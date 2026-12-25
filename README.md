@@ -751,9 +751,9 @@ tests
 - The emails of a pair are sent one after another, so they arrive in the right order
 - When Warden is stopped, it waits up to 30 seconds for emails that are still being sent. The remaining ones are saved for its next start.
 
-**Dedicated timeout token for Docker operations**
-- The outer `CancellationToken` (host shutdown) is intentionally not passed to `StartContainerAsync` / `StopContainerAsync`
-- A Warden shutdown must not abort a running container stop – the container would be left half-stopped
+**Only a health check can be cancelled, not a start or a stop**
+- `StartAsync` and `StopAsync` of a target intentionally have no `CancellationToken`, so the host shutdown cannot be passed on to them by mistake
+- Stopping Warden must not abort a running switch. Otherwise, a container or a service could be left half-stopped without a replacement.
 - Instead: each request to Docker has its own time limit of 30 seconds. For a stop, the container's own stop timeout is added.
 - Warden never changes that stop timeout (`WaitBeforeKillSeconds` is not set). Otherwise, Docker could kill a database before it has written its data.
 

@@ -18,6 +18,10 @@ trim_trailing_whitespace = false
 # Remove usings that are not needed.
 dotnet_diagnostic.IDE0005.severity = warning
 
+# A method that gets a CancellationToken has to pass it on, or say with CancellationToken.None that it does not. It is the last parameter.
+dotnet_diagnostic.CA2016.severity = warning
+dotnet_diagnostic.CA1068.severity = warning
+
 csharp_style_namespace_declarations = file_scoped:warning
 
 # The app uses explicit types. Only if the type is already on the right side, for example with "new", both are fine.

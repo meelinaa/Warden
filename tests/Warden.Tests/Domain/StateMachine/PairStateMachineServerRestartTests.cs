@@ -139,7 +139,7 @@ public class PairStateMachineServerRestartTests
             : port.Owner == this && !IsBroken ? HealthStatus.Running
             : HealthStatus.Crashed;
 
-        public Task StartAsync(CancellationToken ct = default)
+        public Task StartAsync()
         {
             if (!_isRunning)
             {
@@ -150,7 +150,7 @@ public class PairStateMachineServerRestartTests
             return Task.CompletedTask;
         }
 
-        public Task StopAsync(CancellationToken ct = default)
+        public Task StopAsync()
         {
             _isRunning = false;
             if (port.Owner == this)
@@ -159,7 +159,7 @@ public class PairStateMachineServerRestartTests
             return Task.CompletedTask;
         }
 
-        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
+        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
         {
             if (_isRunning && _checksUntilPort > 0)
             {

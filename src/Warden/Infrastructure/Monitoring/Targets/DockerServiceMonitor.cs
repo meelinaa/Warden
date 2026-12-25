@@ -94,8 +94,7 @@ public class DockerServiceMonitor(IDockerClient client, string containerName, st
     }
 
     /// <inheritdoc/>
-    /// <remarks>Ignores <paramref name="ct"/>, because stopping Warden must not abort a start that has already begun.</remarks>
-    public async Task StartAsync(CancellationToken ct)
+    public async Task StartAsync()
     {
         try
         {
@@ -115,8 +114,7 @@ public class DockerServiceMonitor(IDockerClient client, string containerName, st
     }
 
     /// <inheritdoc/>
-    /// <remarks>Ignores <paramref name="ct"/>, because stopping Warden must not abort a stop that has already begun.</remarks>
-    public async Task StopAsync(CancellationToken ct)
+    public async Task StopAsync()
     {
         try
         {

@@ -53,7 +53,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
     public int DependentStarts { get; private set; }
     public int DependentsForgotten { get; private set; }
 
-    public Task StartAsync(CancellationToken ct = default)
+    public Task StartAsync()
     {
         OnStart?.Invoke();
         Starts++;
@@ -64,7 +64,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken ct = default)
+    public Task StopAsync()
     {
         Stops++;
         if (StopError is not null)
@@ -74,7 +74,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
         return Task.CompletedTask;
     }
 
-    public Task StartDependentsAsync(CancellationToken ct = default)
+    public Task StartDependentsAsync()
     {
         DependentStarts++;
         return DependentsError is null ? Task.CompletedTask : Task.FromException(DependentsError);
@@ -82,7 +82,7 @@ public sealed class FakeMonitorTarget(HealthStatus status) : IMonitorTarget
 
     public void ForgetDependents() => DependentsForgotten++;
 
-    public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
+    public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
     {
         OnCheck?.Invoke();
         return Task.FromResult(Status);

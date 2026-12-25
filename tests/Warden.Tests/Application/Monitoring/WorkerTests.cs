@@ -183,7 +183,7 @@ public class WorkerTests : MonitoringTests
         var mainStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var mainMock = new Mock<IMonitorTarget>();
         mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Crashed);
-        mainMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>()))
+        mainMock.Setup(m => m.StopAsync())
             .Returns(() => { stopRequested.TrySetResult(); return mainStopped.Task; });
         var fallback = new FakeMonitorTarget(HealthStatus.Stopped);
         UseTargets(mainMock.Object, fallback);
@@ -200,7 +200,7 @@ public class WorkerTests : MonitoringTests
         // Assert
         Assert.Equal((false, 0), (stoppedDuringFailover, startsDuringStop));
         Assert.Equal((1, HealthStatus.Running), (fallback.Starts, fallback.Status));
-        mainMock.Verify(m => m.StopAsync(It.Is<CancellationToken>(ct => !ct.CanBeCanceled)), Times.Once);
+        mainMock.Verify(m => m.StopAsync(), Times.Once);
     }
 
     // [B]OUNDARY: Without pairs, Warden is running but monitors nothing. This must not go unnoticed. It keeps running,

@@ -21,13 +21,13 @@ public class NoOpMonitor : IMonitorTarget
     }
 
     /// <inheritdoc/>
-    public Task StartAsync(CancellationToken ct = default)
+    public Task StartAsync()
     {
         return Task.CompletedTask;
     }
 
     /// <inheritdoc/>
-    public Task StopAsync(CancellationToken ct = default)
+    public Task StopAsync()
     {
         return Task.CompletedTask;
     }

@@ -25,7 +25,7 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
     /// <summary>
     /// For an external URL ping, a service cannot be started. The call is ignored.
     /// </summary>
-    public Task StartAsync(CancellationToken ct = default)
+    public Task StartAsync()
     {
         return Task.CompletedTask;
     }
@@ -33,7 +33,7 @@ public class HttpPingMonitor(string healthCheckUrl, ILogger<HttpPingMonitor> log
     /// <summary>
     /// For an external URL ping, a service cannot be stopped. The call is ignored.
     /// </summary>
-    public Task StopAsync(CancellationToken ct = default)
+    public Task StopAsync()
     {
         return Task.CompletedTask;
     }

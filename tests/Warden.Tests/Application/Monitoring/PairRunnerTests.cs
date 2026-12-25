@@ -407,7 +407,7 @@ public class PairRunnerTests : MonitoringTests
         SynchronizationContext.SetSynchronizationContext(null);
         var checks = new List<double>();
         var mainMock = new Mock<IMonitorTarget>();
-        mainMock.Setup(m => m.StopAsync(It.IsAny<CancellationToken>())).Returns(() => Task.Delay(TimeSpan.FromSeconds(failoverSeconds), _time));
+        mainMock.Setup(m => m.StopAsync()).Returns(() => Task.Delay(TimeSpan.FromSeconds(failoverSeconds), _time));
         mainMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
         {
             checks.Add((_time.GetUtcNow() - _time.Start).TotalSeconds);
@@ -692,7 +692,7 @@ public class PairRunnerTests : MonitoringTests
         var failover = new TaskCompletionSource();
         var fallbackMock = new Mock<IMonitorTarget>();
         fallbackMock.Setup(m => m.CheckHealthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(HealthStatus.Stopped);
-        fallbackMock.Setup(m => m.StartAsync(It.IsAny<CancellationToken>())).Returns(failover.Task);
+        fallbackMock.Setup(m => m.StartAsync()).Returns(failover.Task);
         UseTargets(main, fallbackMock.Object);
         _pair.AutomaticRecovery = false;
         _ = CreateFactory(_time).Create(_pair).RunAsync(_stopping.Token);

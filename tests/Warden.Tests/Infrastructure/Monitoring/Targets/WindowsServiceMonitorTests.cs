@@ -31,11 +31,11 @@ public class WindowsServiceMonitorTests
     /// <summary>
     /// Calls StartAsync or StopAsync. Without the context of the test runner, the operation continues directly when the clock moves.
     /// </summary>
-    private Task RunAsync(string operation, FakeWindowsService service, CancellationToken ct = default)
+    private Task RunAsync(string operation, FakeWindowsService service)
     {
         SynchronizationContext.SetSynchronizationContext(null);
         var sut = new WindowsServiceMonitor("TestService", null, _loggerMock.Object, _httpClient, _ => service, _time);
-        return operation == "start" ? sut.StartAsync(ct) : sut.StopAsync(ct);
+        return operation == "start" ? sut.StartAsync() : sut.StopAsync();
     }
 
     /// <summary>
@@ -229,7 +229,7 @@ public class WindowsServiceMonitorTests
         });
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await _sut.StartAsync();
 
         // Assert
         _controllerMock.Verify(c => c.Start(), Times.Once);
@@ -258,24 +258,6 @@ public class WindowsServiceMonitorTests
         Assert.Contains("'TestService'", ex.Message);
         Assert.Contains("30 seconds", ex.Message);
         Assert.Contains(finalStatus, ex.Message);
-    }
-
-    // [E]RROR: A real cancellation is still reported as a cancellation
-    [Theory]
-    [InlineData("start", ServiceControllerStatus.Stopped)]
-    [InlineData("stop", ServiceControllerStatus.Running)]
-    public async Task Operation_ThrowsOperationCanceledException_WhenCancelled(string operation, ServiceControllerStatus initialStatus)
-    {
-        // Arrange
-        using var cts = new CancellationTokenSource();
-        var service = new FakeWindowsService(_time, initialStatus);
-
-        // Act
-        var task = RunAsync(operation, service, cts.Token);
-        cts.Cancel();
-
-        // Assert
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     // [R]IGHT: A paused service still uses its ports and files, so it has to be stopped as well
@@ -697,7 +679,7 @@ public class WindowsServiceMonitorTests
         });
 
         // Act
-        await _sut.StopAsync(CancellationToken.None);
+        await _sut.StopAsync();
 
         // Assert
         _controllerMock.Verify(c => c.Stop(), Times.Once);

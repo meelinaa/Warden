@@ -130,19 +130,19 @@ public sealed class RestartTests : IDisposable
     {
         public volatile bool IsRunning;
 
-        public Task StartAsync(CancellationToken ct = default)
+        public Task StartAsync()
         {
             IsRunning = true;
             return Task.CompletedTask;
         }
 
-        public Task StopAsync(CancellationToken ct = default)
+        public Task StopAsync()
         {
             IsRunning = false;
             return Task.CompletedTask;
         }
 
-        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
+        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
             => Task.FromResult(IsRunning ? HealthStatus.Running : HealthStatus.Stopped);
     }
 

@@ -288,12 +288,12 @@ public class PairStateMachineRandomTests
         }
 
         /// <remarks>A service that hangs is already running, so starting it has no effect. It has to be stopped first.</remarks>
-        public Task StartAsync(CancellationToken ct = default)
+        public Task StartAsync()
             => ChangeStatusAsync("Start", Status == HealthStatus.Crashed ? HealthStatus.Crashed : HealthStatus.Running);
 
-        public Task StopAsync(CancellationToken ct = default) => ChangeStatusAsync("Stop", HealthStatus.Stopped);
+        public Task StopAsync() => ChangeStatusAsync("Stop", HealthStatus.Stopped);
 
-        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct = default)
+        public Task<HealthStatus> CheckHealthAsync(CancellationToken ct)
             => _misbehaves && random.Next(20) == 0
                 ? Task.FromException<HealthStatus>(new Exception("check failed"))
                 : Task.FromResult(Status);

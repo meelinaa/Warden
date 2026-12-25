@@ -73,12 +73,12 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     }
 
     /// <inheritdoc/>
-    public async Task StartAsync(CancellationToken ct = default)
+    public async Task StartAsync()
     {
         using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
         try
         {
-            ServiceControllerStatus status = await WaitForStableStatusAsync(serviceController, ct);
+            ServiceControllerStatus status = await WaitForStableStatusAsync(serviceController);
             if (status == ServiceControllerStatus.Running)
             {
                 _logger.LogInformation("Service {ServiceName} is already running.", _serviceName);
@@ -92,16 +92,11 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
                 serviceController.Start();
 
             // A service that fails while it is starting goes back to Stopped.
-            status = await WaitForAsync(serviceController, s => s is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped, ct);
+            status = await WaitForAsync(serviceController, s => s is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped);
             if (status == ServiceControllerStatus.Stopped)
                 throw new InvalidOperationException($"Service '{_serviceName}' stopped again while it was starting.");
 
             _logger.LogInformation("Service {ServiceName} started successfully.", _serviceName);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("Operation was canceled while waiting for the service {ServiceName} to start.", _serviceName);
-            throw;
         }
         catch (Exception ex)
         {
@@ -112,12 +107,12 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     }
 
     /// <inheritdoc/>
-    public async Task StopAsync(CancellationToken ct = default)
+    public async Task StopAsync()
     {
         using IServiceControllerWrapper serviceController = _controllerFactory(_serviceName);
         try
         {
-            ServiceControllerStatus status = await WaitForStableStatusAsync(serviceController, ct);
+            ServiceControllerStatus status = await WaitForStableStatusAsync(serviceController);
             if (status == ServiceControllerStatus.Stopped)
             {
                 _logger.LogInformation("Service {ServiceName} is already stopped.", _serviceName);
@@ -132,13 +127,8 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
             _logger.LogInformation("Attempting to stop service {ServiceName}...", _serviceName);
             serviceController.Stop();
-            await WaitForStopAsync(serviceController, ct);
+            await WaitForStopAsync(serviceController);
             _logger.LogInformation("Service {ServiceName} stopped successfully.", _serviceName);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("Operation was canceled while waiting for the service {ServiceName} to stop.", _serviceName);
-            throw;
         }
         catch (Exception ex)
         {
@@ -150,7 +140,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
     /// <inheritdoc/>
     /// <remarks>A failed start is reported but not repeated later, because the service may have been stopped on purpose by then.</remarks>
-    public async Task StartDependentsAsync(CancellationToken ct = default)
+    public async Task StartDependentsAsync()
     {
         string[] dependents = [.. _stoppedDependents];
         _stoppedDependents.Clear();
@@ -161,9 +151,9 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             try
             {
                 WindowsServiceMonitor monitor = new(dependent, null, _logger, _httpClient, _controllerFactory, _timeProvider);
-                await monitor.StartAsync(ct);
+                await monitor.StartAsync();
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex)
             {
                 errors.Add($"{dependent} ({ex.Message})");
             }
@@ -189,15 +179,15 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     /// <summary>
     /// Waits until the service is not changing its status, because it accepts no requests during a change.
     /// </summary>
-    private Task<ServiceControllerStatus> WaitForStableStatusAsync(IServiceControllerWrapper serviceController, CancellationToken ct)
-        => WaitForAsync(serviceController, status => status is ServiceControllerStatus.Running or ServiceControllerStatus.Paused or ServiceControllerStatus.Stopped, ct);
+    private Task<ServiceControllerStatus> WaitForStableStatusAsync(IServiceControllerWrapper serviceController)
+        => WaitForAsync(serviceController, status => status is ServiceControllerStatus.Running or ServiceControllerStatus.Paused or ServiceControllerStatus.Stopped);
 
     /// <summary>
     /// Waits until the service has stopped. If something else starts it again before Warden checks its status, Warden never sees
     /// the status Stopped. It must not wait for it until the time limit, because it does not check the pair during this time.
     /// </summary>
     /// <exception cref="InvalidOperationException">The service is not stopping any more.</exception>
-    private async Task WaitForStopAsync(IServiceControllerWrapper serviceController, CancellationToken ct)
+    private async Task WaitForStopAsync(IServiceControllerWrapper serviceController)
     {
         bool isStopping = false;
         ServiceControllerStatus result = await WaitForAsync(serviceController, status =>
@@ -210,7 +200,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
 
             // Before it begins to stop, the service may need some time to react. But it can only be starting if it has been stopped.
             return isStopping || status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StartPending;
-        }, ct);
+        });
 
         if (result != ServiceControllerStatus.Stopped)
             throw new InvalidOperationException($"Service '{_serviceName}' did not stay stopped. Its status is already {result} again, so something else may have started it.");
@@ -220,7 +210,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
     /// Waits until the status of the service meets the condition and returns that status.
     /// </summary>
     /// <exception cref="System.TimeoutException">The status change took too long.</exception>
-    private async Task<ServiceControllerStatus> WaitForAsync(IServiceControllerWrapper serviceController, Func<ServiceControllerStatus, bool> condition, CancellationToken ct)
+    private async Task<ServiceControllerStatus> WaitForAsync(IServiceControllerWrapper serviceController, Func<ServiceControllerStatus, bool> condition)
     {
         long startedAt = _timeProvider.GetTimestamp();
 
@@ -234,7 +224,7 @@ public class WindowsServiceMonitor(string serviceName, string? healthCheckUrl, I
             if (_timeProvider.GetElapsedTime(startedAt) >= StatusChangeTimeout)
                 throw new System.TimeoutException($"Service '{_serviceName}' still has the status {status} after {StatusChangeTimeout.TotalSeconds} seconds.");
 
-            await Task.Delay(PollInterval, _timeProvider, ct);
+            await Task.Delay(PollInterval, _timeProvider);
         }
     }
 }

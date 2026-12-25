@@ -153,7 +153,7 @@ public class DockerServiceMonitorTests
 
         // Act
         for (var i = 0; i < 10; i++)
-            await Assert.ThrowsAnyAsync<Exception>(() => operation == "start" ? sut.StartAsync(default) : sut.StopAsync(default));
+            await Assert.ThrowsAnyAsync<Exception>(() => operation == "start" ? sut.StartAsync() : sut.StopAsync());
 
         // Assert
         var entry = Assert.Single(logger.Entries, e => e.Exception is not null);
@@ -253,7 +253,7 @@ public class DockerServiceMonitorTests
             .ReturnsAsync(true);
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await _sut.StartAsync();
 
         // Assert
         _containerOpsMock.Verify(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -268,7 +268,7 @@ public class DockerServiceMonitorTests
         SetupContainer("paused");
 
         // Act
-        await _sut.StartAsync(CancellationToken.None);
+        await _sut.StartAsync();
 
         // Assert
         _containerOpsMock.Verify(c => c.UnpauseContainerAsync("test-container", It.IsAny<CancellationToken>()), Times.Once);
@@ -285,7 +285,7 @@ public class DockerServiceMonitorTests
             .ThrowsAsync(new DockerContainerNotFoundException(HttpStatusCode.NotFound, "No such container"));
 
         // Act
-        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StartAsync(CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StartAsync());
 
         // Assert
         Assert.Contains("test-container", ex.Message);
@@ -303,7 +303,7 @@ public class DockerServiceMonitorTests
             .ThrowsAsync(new DockerApiException(HttpStatusCode.InternalServerError, "permission denied"));
 
         // Act
-        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StopAsync(CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<Exception>(() => _sut.StopAsync());
 
         // Assert
         Assert.Contains("test-container", ex.Message);
@@ -327,7 +327,7 @@ public class DockerServiceMonitorTests
             .Returns((string _, ContainerStopParameters _, CancellationToken ct) => Hang<bool>(ct));
 
         // Act
-        var task = _sut.StopAsync(CancellationToken.None);
+        var task = _sut.StopAsync();
         _time.Advance(TimeSpan.FromSeconds(expectedLimitSeconds) - TimeSpan.FromTicks(1));
         var completedTooEarly = task.IsCompleted;
         _time.Advance(TimeSpan.FromTicks(1));
@@ -348,7 +348,7 @@ public class DockerServiceMonitorTests
         SetupContainer("running", TimeSpan.FromMinutes(2));
 
         // Act
-        await _sut.StopAsync(CancellationToken.None);
+        await _sut.StopAsync();
 
         // Assert
         _containerOpsMock.Verify(c => c.StopContainerAsync("test-container",
@@ -369,7 +369,7 @@ public class DockerServiceMonitorTests
             .ThrowsAsync(error);
 
         // Act
-        var ex = await Record.ExceptionAsync(() => _sut.StopAsync(CancellationToken.None));
+        var ex = await Record.ExceptionAsync(() => _sut.StopAsync());
 
         // Assert
         Assert.Null(ex);
@@ -388,7 +388,7 @@ public class DockerServiceMonitorTests
             .Returns((string _, CancellationToken ct) => Hang<ContainerInspectResponse>(ct));
 
         // Act
-        var task = operation == "start" ? _sut.StartAsync(CancellationToken.None) : _sut.StopAsync(CancellationToken.None);
+        var task = operation == "start" ? _sut.StartAsync() : _sut.StopAsync();
         _time.Advance(TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1));
         var completedTooEarly = task.IsCompleted;
         _time.Advance(TimeSpan.FromTicks(1));
@@ -411,39 +411,13 @@ public class DockerServiceMonitorTests
             .Returns((string _, ContainerStartParameters _, CancellationToken ct) => Hang<bool>(ct));
 
         // Act
-        var task = _sut.StartAsync(CancellationToken.None);
+        var task = _sut.StartAsync();
         _time.Advance(TimeSpan.FromSeconds(30));
 
         // Assert
         Assert.True(task.IsCompleted);
         var ex = await Assert.ThrowsAsync<Exception>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("no answer from Docker within 30 seconds", ex.Message);
-    }
-
-    // [I]NVERSE: When Warden is stopping, a switch that has already begun is completed
-    [Theory]
-    [InlineData("start")]
-    [InlineData("stop")]
-    public async Task Operation_IsNotAborted_WhenWardenIsStopping(string operation)
-    {
-        // Arrange
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-        var tokens = new List<CancellationToken>();
-        _containerOpsMock
-            .Setup(c => c.StartContainerAsync("test-container", It.IsAny<ContainerStartParameters>(), It.IsAny<CancellationToken>()))
-            .Callback((string _, ContainerStartParameters _, CancellationToken ct) => tokens.Add(ct))
-            .ReturnsAsync(true);
-        _containerOpsMock
-            .Setup(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()))
-            .Callback((string _, ContainerStopParameters _, CancellationToken ct) => tokens.Add(ct))
-            .ReturnsAsync(true);
-
-        // Act
-        await (operation == "start" ? _sut.StartAsync(cts.Token) : _sut.StopAsync(cts.Token));
-
-        // Assert
-        Assert.False(Assert.Single(tokens).IsCancellationRequested);
     }
 
     // [R]IGHT: StopAsync calls StopContainerAsync
@@ -456,7 +430,7 @@ public class DockerServiceMonitorTests
             .ReturnsAsync(true);
 
         // Act
-        await _sut.StopAsync(CancellationToken.None);
+        await _sut.StopAsync();
 
         // Assert
         _containerOpsMock.Verify(c => c.StopContainerAsync("test-container", It.IsAny<ContainerStopParameters>(), It.IsAny<CancellationToken>()), Times.Once);
