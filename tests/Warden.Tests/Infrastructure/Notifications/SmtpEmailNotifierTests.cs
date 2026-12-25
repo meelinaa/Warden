@@ -324,6 +324,27 @@ public class SmtpEmailNotifierTests
         Assert.Empty(_logger.Entries);
     }
 
+    // [B]OUNDARY: If Warden is stopped at the end of the time limit, the check was cancelled. This says nothing about the mail server.
+    [Fact]
+    public async Task CheckConnectionAsync_CountsAsCancelled_WhenTimeLimitEndsAsWell()
+    {
+        // Arrange
+        var time = new FakeTimeProvider();
+        using var cts = new CancellationTokenSource();
+        _clientMock.Setup(c => c.ConnectAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SecureSocketOptions>(), It.IsAny<CancellationToken>()))
+                   .Returns((string _, int _, SecureSocketOptions _, CancellationToken ct) =>
+                   {
+                       time.Advance(TimeSpan.FromMinutes(1));
+                       cts.Cancel();
+                       return Task.FromCanceled(ct);
+                   });
+        var sut = CreateNotifier(time);
+
+        // Act & Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sut.CheckConnectionAsync(cts.Token).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(_logger.Entries);
+    }
+
     // [B]OUNDARY: The pauses become longer, so a short problem has enough time to pass. They take exactly 2, 4 and 8 seconds.
     [Fact]
     public async Task SendAlertAsync_Retries_ExactlyAfterGrowingPauses()

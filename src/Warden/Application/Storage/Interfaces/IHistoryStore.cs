@@ -1,7 +1,8 @@
 namespace Warden.Application.Storage;
 
 /// <summary>
-/// Saves the history permanently. Every method throws if this is not possible.
+/// Saves the history permanently. Every method throws if this is not possible. Only loading can be cancelled,
+/// because the last changes are saved while Warden is being stopped.
 /// </summary>
 public interface IHistoryStore
 {

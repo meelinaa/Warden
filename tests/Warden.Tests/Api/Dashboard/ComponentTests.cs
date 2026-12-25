@@ -33,6 +33,38 @@ public class ComponentTests : DashboardTests
         Assert.Equal((true, text, title), (health.ClassList.Contains(cssClass), health.TextContent, health.GetAttribute("title")));
     }
 
+    // [E]RROR: The page is closed while its first or a later health check is still running. The check is cancelled, and there is
+    // no error, which would end the connection of the dashboard.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task WardenHealth_CancelsCheck_WhenPageIsClosed(int check)
+    {
+        // Arrange
+        var work = new TaskCompletionSource();
+        if (check == 1)
+            _healthChecks.Work = work.Task;
+        Render<WardenHealth>();
+        if (check == 2)
+        {
+            _healthChecks.Work = work.Task;
+            _feed.Notify();
+            await Wait.UntilAsync(() => _healthChecks.Calls == 2);
+        }
+
+        var wasCancelledBefore = _healthChecks.Token.IsCancellationRequested;
+
+        // Act: On the dispatcher of the page. Otherwise, bUnit does not close a page that is just updating itself.
+        await Renderer.Dispatcher.InvokeAsync(DisposeComponentsAsync);
+        var isCancelled = _healthChecks.Token.IsCancellationRequested;
+        work.SetResult(); // The component notices this on its dispatcher.
+        await Renderer.Dispatcher.InvokeAsync(() => { });
+
+        // Assert
+        Assert.Equal((false, true), (wasCancelledBefore, isCancelled));
+        Assert.False(Renderer.UnhandledException.IsCompleted);
+    }
+
     // [R]IGHT: Each result of a check has its own color
     [Theory]
     [InlineData(DomainHealth.Running, "health-ok")]

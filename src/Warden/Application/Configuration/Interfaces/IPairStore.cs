@@ -17,7 +17,8 @@ public interface IPairStore
     Task<IReadOnlyList<MonitorPairConfig>?> LoadAsync(CancellationToken ct);
 
     /// <summary>
-    /// Replaces all saved pairs. If this fails, the old ones are kept.
+    /// Replaces all saved pairs. If this fails, the old ones are kept. It cannot be cancelled, so a change in the dashboard is also
+    /// completed if the page is closed in the meantime.
     /// </summary>
     Task SaveAsync(IReadOnlyList<MonitorPairConfig> pairs);
 }

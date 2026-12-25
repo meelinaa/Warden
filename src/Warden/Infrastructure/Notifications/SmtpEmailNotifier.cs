@@ -82,7 +82,7 @@ public class SmtpEmailNotifier : IEmailNotifier
         if (addresses.Length == 0)
             throw new InvalidOperationException($"None of the recipients can be used: {string.Join(", ", recipients)}");
 
-        await _retries.ExecuteAsync(async _ =>
+        await _retries.ExecuteAsync(async token =>
         {
             MimeMessage email = new();
             email.From.Add(new MailboxAddress("Warden Monitor", smtpConfig.FromEmail));
@@ -103,7 +103,7 @@ public class SmtpEmailNotifier : IEmailNotifier
                 Text = message
             };
 
-            await UseServerAsync((client, ct) => client.SendAsync(email, ct));
+            await UseServerAsync((client, ct) => client.SendAsync(email, ct), token);
             _logger.LogInformation("Email alert sent successfully for pair {PairName}", pairName);
         });
     }
@@ -118,7 +118,7 @@ public class SmtpEmailNotifier : IEmailNotifier
     /// </summary>
     /// <exception cref="TimeoutException">The attempt took too long.</exception>
     /// <exception cref="EmailRejectedException">The mail server does not accept the content of the email.</exception>
-    private async Task UseServerAsync(Func<ISmtpClient, CancellationToken, Task> action, CancellationToken ct = default)
+    private async Task UseServerAsync(Func<ISmtpClient, CancellationToken, Task> action, CancellationToken ct)
     {
         SmtpSettings smtpConfig = _options.Value.Smtp;
         using ISmtpClient client = _clientFactory();
@@ -140,7 +140,7 @@ public class SmtpEmailNotifier : IEmailNotifier
 
             await action(client, timeout.Token);
         }
-        catch (OperationCanceledException) when (timeLimit.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeLimit.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             throw new TimeoutException($"The mail server did not finish within {AttemptTimeout.TotalSeconds} seconds.");
         }

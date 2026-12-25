@@ -33,7 +33,11 @@ public class EmailCheck(IEmailNotifier emailNotifier, IOptions<MonitorSettings> 
                 await emailNotifier.CheckConnectionAsync(stoppingToken);
                 failures = 0;
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            catch (Exception) when (stoppingToken.IsCancellationRequested)
+            {
+                return; // No matter which error it is. The host would end Warden with it, although it was stopped normally.
+            }
+            catch (Exception ex)
             {
                 error = ex;
                 failures++;

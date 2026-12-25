@@ -13,9 +13,9 @@
     private string? _problem;
 
     /// <inheritdoc/>
-    protected override async Task OnRefreshAsync()
+    protected override async Task OnRefreshAsync(CancellationToken ct)
     {
-        HealthReport report = await HealthChecks.CheckHealthAsync();
+        HealthReport report = await HealthChecks.CheckHealthAsync(ct);
         string problems = string.Join(" ", report.Entries.Values.Select(entry => entry.Description).OfType<string>());
         _problem = problems != "" ? problems : null;
         (_cssClass, _text) = report.Status switch

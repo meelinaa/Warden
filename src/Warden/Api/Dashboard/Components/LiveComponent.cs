@@ -34,15 +34,17 @@ public abstract class LiveComponent : ComponentBase, IDisposable
     /// <inheritdoc/>
     protected override async Task OnInitializedAsync()
     {
-        await OnRefreshAsync();
+        CancellationToken ct = _disposed.Token; // Must come first, because it can no longer be read after the page has been closed.
+        await OnRefreshAsync(ct);
         if (RendererInfo.IsInteractive)
-            _ = RefreshAsync(_disposed.Token);
+            _ = RefreshAsync(ct);
     }
 
     /// <summary>
     /// Updates the data that cannot be read while rendering, because reading it takes time.
     /// </summary>
-    protected virtual Task OnRefreshAsync() => Task.CompletedTask;
+    /// <param name="ct">Cancelled when the page is closed.</param>
+    protected virtual Task OnRefreshAsync(CancellationToken ct) => Task.CompletedTask;
 
     private async Task RefreshAsync(CancellationToken ct)
     {
@@ -56,7 +58,7 @@ public abstract class LiveComponent : ComponentBase, IDisposable
 
                 await InvokeAsync(async () =>
                 {
-                    await OnRefreshAsync();
+                    await OnRefreshAsync(ct);
                     StateHasChanged();
                 });
                 await Task.Delay(MinPause, Time, ct);

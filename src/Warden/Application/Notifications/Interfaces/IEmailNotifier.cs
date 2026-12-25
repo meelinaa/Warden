@@ -10,7 +10,8 @@ public interface IEmailNotifier
 {
     /// <summary>
     /// Asynchronously sends an email alert.
-    /// Used to notify administrators when a service state changes critically.
+    /// Used to notify administrators when a service state changes critically. It cannot be cancelled, because Warden still sends
+    /// its last emails while it is being stopped. <see cref="PairAlerts.FlushAsync"/> limits how long this may take.
     /// </summary>
     /// <param name="recipients">Who receives the email. Empty: Smtp:ToEmail.</param>
     /// <param name="field">Whether the recipients see each other.</param>

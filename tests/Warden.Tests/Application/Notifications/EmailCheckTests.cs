@@ -160,4 +160,29 @@ public sealed class EmailCheckTests : IDisposable
         Assert.False(_sut.ExecuteTask.IsFaulted);
         Assert.Empty(_logger.Entries);
     }
+
+    // [E]RROR: A check can also fail on its own just when Warden is stopped. The host would end Warden with this error,
+    // although it was stopped normally.
+    [Fact]
+    public async Task StopAsync_IgnoresFailedCheck()
+    {
+        // Arrange
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _notifierMock.Setup(n => n.CheckConnectionAsync(It.IsAny<CancellationToken>())).Returns(async (CancellationToken ct) =>
+        {
+            checkStarted.SetResult();
+            await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw new IOException("Connection reset");
+        });
+        await _sut.StartAsync(CancellationToken.None);
+        await checkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Act
+        await _sut.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.True(_sut.ExecuteTask!.IsCompleted);
+        Assert.False(_sut.ExecuteTask.IsFaulted);
+        Assert.Empty(_logger.Entries);
+    }
 }

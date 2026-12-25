@@ -19,11 +19,11 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
     /// <remarks>The host waits for this before it starts the worker, so the last state of all pairs is already known.</remarks>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (await TryRepeatedlyAsync(() => TryAsync(() => checkpoints.LoadAsync(cancellationToken)), cancellationToken) is { } checkpointError)
+        if (await TryRepeatedlyAsync(() => TryAsync(() => checkpoints.LoadAsync(cancellationToken), cancellationToken), cancellationToken) is { } checkpointError)
             logger.LogError(checkpointError, "The last state cannot be read ({Error}). Warden begins from the start, so it may repeat some alerts. "
                 + "Emails that have not been sent yet are lost.", checkpointError.Message);
 
-        if (await TryRepeatedlyAsync(() => TryAsync(() => history.LoadAsync(cancellationToken)), cancellationToken) is { } historyError)
+        if (await TryRepeatedlyAsync(() => TryAsync(() => history.LoadAsync(cancellationToken), cancellationToken), cancellationToken) is { } historyError)
             logger.LogError(historyError, "The history cannot be read ({Error}). New changes are still saved.", historyError.Message);
 
         await base.StartAsync(cancellationToken);
@@ -52,8 +52,8 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
     /// <returns>The error, or null if everything has been saved.</returns>
     private async Task<Exception?> SaveAsync()
     {
-        Exception? checkpointError = await TryAsync(checkpoints.SaveAsync);
-        Exception? historyError = await TryAsync(history.SaveAsync);
+        Exception? checkpointError = await TryAsync(checkpoints.SaveAsync, CancellationToken.None);
+        Exception? historyError = await TryAsync(history.SaveAsync, CancellationToken.None);
         Exception? error = checkpointError ?? historyError;
         LogNewResult(error);
         return error;
@@ -74,14 +74,17 @@ public class StorageWriter(PairHistory history, Checkpoints checkpoints, ILogger
         }
     }
 
-    private static async Task<Exception?> TryAsync(Func<Task> action)
+    /// <summary>
+    /// Returns the error instead of throwing it. If <paramref name="ct"/> was cancelled, there is no error, because nobody waits for the result.
+    /// </summary>
+    private static async Task<Exception?> TryAsync(Func<Task> action, CancellationToken ct)
     {
         try
         {
             await action();
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             return ex;
         }

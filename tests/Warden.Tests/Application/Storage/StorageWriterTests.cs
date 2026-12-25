@@ -117,6 +117,40 @@ public class StorageWriterTests
         await StopAsync();
     }
 
+    // [I]NVERSE: If the start is cancelled, nothing is wrong with the files. The log must not say that emails are lost.
+    // The last attempt is the critical one, because its error is not followed by a pause, which would end the start.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public async Task StartAsync_LogsNoError_WhenCancelled(int attempt)
+    {
+        // Arrange
+        using var starting = new CancellationTokenSource();
+        _checkpointStore.Error = new IOException("file in use");
+        var attempts = 0;
+        _checkpointStore.OnLoad = () =>
+        {
+            if (++attempts < attempt)
+                return;
+
+            starting.Cancel();
+            _checkpointStore.Error = new OperationCanceledException(starting.Token);
+        };
+
+        // Act
+        var start = _sut.StartAsync(starting.Token);
+        for (var pause = 1; pause < attempt; pause++)
+        {
+            await Wait.UntilAsync(() => _time.Waits == pause);
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        // Assert
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(attempt, attempts);
+        Assert.Empty(_logger.Entries);
+    }
+
     // [B]OUNDARY: Changes are saved after exactly one second
     [Fact]
     public async Task ExecuteAsync_SavesChanges_EverySecond()
