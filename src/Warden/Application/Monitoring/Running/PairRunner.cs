@@ -11,7 +11,7 @@ namespace Warden.Application.Monitoring;
 public class PairRunner
 {
     /// <summary>
-    /// How long Warden waits for its emails when it is stopped. This is part of the ShutdownTimeout in Program.cs.
+    /// How long Warden waits for its emails when it is stopped. This is part of the ShutdownTimeout in HostingSetup.cs.
     /// </summary>
     private static readonly TimeSpan EmailTimeout = TimeSpan.FromSeconds(30);
 
