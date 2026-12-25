@@ -6,6 +6,10 @@
 
 Warden is a background service built with **.NET 11**. It monitors the health of critical system components and automatically triggers failover when a primary service crashes or becomes unresponsive.
 
+![Overview of the dashboard with six pairs: Two are healthy, and the others are in the states Degraded, FallbackActive, Recovering and Maintenance](images/dashboard-overview.png)
+
+*The [dashboard](#-dashboard) shows all pairs live. All pictures of it show sample data.*
+
 > **Note:** Warden is an orchestrator, not a provisioner. All monitored targets (Windows Services, Docker Containers) must already exist on the host. Warden only observes, starts, and stops them.
 
 ---
@@ -193,11 +197,7 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 Warden shows its dashboard at the address of its API, by default [http://localhost:5000](http://localhost:5000). The pages update themselves as soon as something changes.
 
-![Overview of the dashboard with six pairs: Two are healthy, and the others are in the states Degraded, FallbackActive, Recovering and Maintenance](images/dashboard-overview.png)
-
-*All pictures of the dashboard show sample data.*
-
-- **Overview:** All pairs with their state, how long they have been in it, the last result of both services and the time of the last check. Above them, the number of pairs in each of the seven states. Below them, the states are explained, with a sketch of when a pair goes from one state to another.
+- **Overview:** All pairs with their state, how long they have been in it, the last result of both services and the time of the last check (see the picture at the top of this README). Above them, the number of pairs in each of the seven states. Below them, the states are explained, with a sketch of when a pair goes from one state to another.
 - **Page of a pair:** Its state among all states, a timeline of its past, its settings, its emails and its last 50 changes with their reasons. A click anywhere on a card of the overview opens it.
 
   ![Page of a pair: Its fallback has been active for 18 minutes. The timeline shows the last 30 days with their outages. Below it are the services, the settings and the recipients of the emails.](images/dashboard-pair.png)
