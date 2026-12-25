@@ -8,8 +8,7 @@ namespace Warden.Infrastructure.Maintenance;
 /// so the API can stay read-only and needs no login.
 /// </summary>
 /// <param name="getPairNames">Returns the names of all pairs. Pairs can be added and removed while Warden is running.</param>
-public sealed class MaintenanceFile(string path, Func<IEnumerable<string>> getPairNames, ILogger<MaintenanceFile> logger, TimeProvider timeProvider)
-    : IMaintenanceMode
+public sealed class MaintenanceFile(string path, Func<IEnumerable<string>> getPairNames, ILogger<MaintenanceFile> logger, TimeProvider timeProvider) : IMaintenanceMode
 {
     /// <summary>
     /// How long a change must last before it counts. While a file is being saved, it can be empty or missing for a moment.

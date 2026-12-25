@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging.EventLog;
 using Serilog;
+using Serilog.Core;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
 
@@ -28,7 +29,7 @@ public static class LoggingSetup
             ConfigureEventLog(builder.Services);
     }
 
-    private static Serilog.Core.Logger CreateLogger(IConfiguration configuration, string folder)
+    private static Logger CreateLogger(IConfiguration configuration, string folder)
     {
         // Without these levels, every web request, every health check and every failed request to /health would be logged.
         // The configuration comes last, so it can change them.
