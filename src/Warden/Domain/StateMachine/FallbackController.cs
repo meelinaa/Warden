@@ -6,15 +6,17 @@ namespace Warden.Domain.StateMachine;
 /// Takes care of the fallback: starts it for a failover, supervises it while it replaces the main service
 /// and stops it when it is no longer needed. <see cref="PairStateMachine"/> decides when this happens.
 /// </summary>
-/// <param name="tryAsync">Runs an operation on a target. An error is reported and returned instead of thrown.</param>
-/// <param name="notifyAsync">Informs the admin.</param>
-internal sealed class FallbackController(string pairName, IMonitorTarget target, PairPolicy policy, TimeProvider timeProvider,
-    Func<string, Func<Task>, Task<Exception?>> tryAsync, Func<PairAlert, Task> notifyAsync)
+internal sealed class FallbackController(string pairName, IMonitorTarget target, PairPolicy policy, TimeProvider timeProvider, PairReporter reporter)
 {
     private readonly CheckStreak _checks = new(policy.PendingTimeout, timeProvider);
     private readonly RetryBackoff _starts = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private readonly RetryBackoff _stops = RetryBackoff.CreateUrgent(timeProvider, attemptsWithoutPause: 2);
     private bool _hasBeenStable; // Since the failover or the last fresh start. If only Warden was restarted, it probably was stable before.
+
+    /// <summary>
+    /// The result of the last check. Null before the first check, or if there is no fallback.
+    /// </summary>
+    public HealthStatus? Health { get; set; }
 
     /// <summary>
     /// True if a failure has been reported, until the fallback is stable again or the next failover begins.
@@ -84,6 +86,15 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         return await TryStartAsync();
     }
 
+    /// <summary>
+    /// Describes for the admin whether the fallback has been started.
+    /// </summary>
+    /// <param name="error">The result of <see cref="StartForFailoverAsync"/>.</param>
+    public string DescribeStart(Exception? error) => target.IsNone ? "There is no fallback."
+        : target.IsObserveOnly ? "There is no fallback that Warden can start."
+        : error is null ? "The fallback has been started."
+        : "The fallback could not be started.";
+
     public Task ReportStartFailureAsync(Exception error)
         => ReportFailureAsync($"The fallback for {pairName} could not be started ({error.Message}).");
 
@@ -132,7 +143,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
             return;
 
         IsStopFailureReported = true;
-        await notifyAsync(new FallbackNotStopped($"The fallback for {pairName} could not be stopped ({error.Message}). "
+        await reporter.NotifyAsync(new FallbackNotStopped($"The fallback for {pairName} could not be stopped ({error.Message}). "
             + "If it is still running next to the main service, both could do the same work. Warden keeps trying to stop it."));
     }
 
@@ -145,7 +156,7 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         if (IsStopFailureReported && status == HealthStatus.Stopped)
         {
             IsStopFailureReported = false;
-            await notifyAsync(new FallbackStopped($"The fallback for {pairName} is no longer running."));
+            await reporter.NotifyAsync(new FallbackStopped($"The fallback for {pairName} is no longer running."));
         }
 
         // A crashed fallback may also be running, but this is not certain. For example, its container may not exist.
@@ -165,7 +176,21 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         }
 
         IsStopFailureReported = false;
-        await notifyAsync(new FallbackStopped($"The fallback for {pairName} was running although the main service is healthy. Warden has stopped it."));
+        await reporter.NotifyAsync(new FallbackStopped($"The fallback for {pairName} was running although the main service is healthy. Warden has stopped it."));
+    }
+
+    /// <summary>
+    /// Forgets all earlier outages after a maintenance.
+    /// </summary>
+    public void ForgetOutages()
+    {
+        _checks.Reset();
+        _starts.Reset();
+        _stops.Reset();
+        _hasBeenStable = false;
+        IsFailureReported = false;
+        IsStopFailureReported = false;
+        target.ForgetDependents();
     }
 
     private async Task HandleStableAsync()
@@ -175,14 +200,14 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         if (!_hasBeenStable)
         {
             _hasBeenStable = true;
-            await tryAsync("start dependents of fallback target", () => target.StartDependentsAsync());
+            await reporter.TryAsync("start dependents of fallback target", () => target.StartDependentsAsync());
         }
 
         if (!IsFailureReported)
             return;
 
         IsFailureReported = false;
-        await notifyAsync(new FallbackRecovered($"The fallback for {pairName} is running again."));
+        await reporter.NotifyAsync(new FallbackRecovered($"The fallback for {pairName} is running again."));
     }
 
     private async Task HandleFailureAsync(HealthStatus status)
@@ -216,14 +241,14 @@ internal sealed class FallbackController(string pairName, IMonitorTarget target,
         string nextStep = target.IsObserveOnly
             ? "Warden can only check the fallback, not start it."
             : "Warden keeps trying to start the fallback.";
-        await notifyAsync(new FallbackFailed($"{reason} The service may be unavailable. {nextStep}"));
+        await reporter.NotifyAsync(new FallbackFailed($"{reason} The service may be unavailable. {nextStep}"));
     }
 
     private Task<Exception?> TryStartAsync()
     {
         _starts.RegisterAttempt();
-        return tryAsync("start fallback target", () => target.StartAsync());
+        return reporter.TryAsync("start fallback target", () => target.StartAsync());
     }
 
-    private Task<Exception?> StopTargetAsync() => tryAsync("stop fallback target", () => target.StopAsync());
+    private Task<Exception?> StopTargetAsync() => reporter.TryAsync("stop fallback target", () => target.StopAsync());
 }
