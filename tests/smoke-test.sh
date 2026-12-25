@@ -78,7 +78,9 @@ wait_for() {
 wait_for /api/v1/pairs '"pairName":"Warden","state":"Healthy"'
 wait_for /health/ready '{"status":"Healthy","problem":null} 200'
 wait_for /health '{"status":"Degraded","problem":"No emails can be sent: '
-wait_for /api/v1/pairs/Warden/history '"from":"Startup","to":"Healthy","reason":"The main service is running."'
+# Warden may check itself before its web server is ready. Then the pair changes from Startup to Degraded and only then to Healthy.
+wait_for /api/v1/pairs/Warden/history '"from":"Startup","to":'
+wait_for /api/v1/pairs/Warden/history '"to":"Healthy","reason":"The main service is '
 wait_for / 'Monitored pairs'
 wait_for /dashboard.css '.state-healthy'
 
