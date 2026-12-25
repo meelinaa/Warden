@@ -112,9 +112,10 @@ public class HostStartTests(WardenApplicationFactory factory) : IClassFixture<Wa
         }));
         using var host = failingFactory.Services.GetRequiredService<IHost>();
 
-        // Act
+        // Act: The wait begins before the host may fail. Afterwards, the host may already be disposed, and its error would be lost.
+        var shutdown = host.WaitForShutdownAsync();
         mayFail.Set();
-        var error = await Record.ExceptionAsync(() => host.WaitForShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        var error = await Record.ExceptionAsync(() => shutdown.WaitAsync(TimeSpan.FromSeconds(10)));
 
         // Assert
         Assert.Equal("This target cannot be created.", error?.Message);
