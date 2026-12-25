@@ -66,7 +66,7 @@ Warden sends two emails. You can read them at [http://localhost:8091](http://loc
 - **Outbox pattern** – before an email is sent, it is saved together with the state that belongs to it
 - **SRP-compliant design** – `PairStateMachine` is decoupled from notification via domain events
 - **Architecture tests** – ArchUnitNET checks which layers and libraries each layer may use
-- **Blazor dashboard** – interactive server rendering in the same process, with live updates that never slow down the monitoring. bUnit tests its pages.
+- **Blazor dashboard** – interactive server rendering in the same process, with live updates that never slow down the monitoring. Pages with logic of their own have a view model (MVVM), and bUnit tests them.
 - **Pairs managed at runtime** – a pair is added or removed without a restart. A change is saved first, and a running switch is completed before a pair is removed.
 - **Login without a user database** – a PBKDF2 hash with 600,000 iterations, a cookie that expires after 8 hours, and growing pauses after failed attempts
 - **Replaceable clock** – all time limits and pauses use `TimeProvider`, so the tests check exact times without waiting
@@ -193,13 +193,21 @@ If a container has its own Docker health check (`HEALTHCHECK`), Warden uses its 
 
 Warden shows its dashboard at the address of its API, by default [http://localhost:5000](http://localhost:5000). The pages update themselves as soon as something changes.
 
-![The page of the pair in the demo, a few minutes after its start: Warden has started the main server again and waits until it is stable. In the timeline, the current minute shows the outage.](demo/images/dashboard.png)
+![Overview of the dashboard with six pairs: Two are healthy, and the others are in the states Degraded, FallbackActive, Recovering and Maintenance](images/dashboard-overview.png)
+
+*All pictures of the dashboard show sample data.*
 
 - **Overview:** All pairs with their state, how long they have been in it, the last result of both services and the time of the last check. Above them, the number of pairs in each of the seven states. Below them, the states are explained, with a sketch of when a pair goes from one state to another.
 - **Page of a pair:** Its state among all states, a timeline of its past, its settings, its emails and its last 50 changes with their reasons. A click anywhere on a card of the overview opens it.
+
+  ![Page of a pair: Its fallback has been active for 18 minutes. The timeline shows the last 30 days with their outages. Below it are the services, the settings and the recipients of the emails.](images/dashboard-pair.png)
+
 - **Timeline:** Bars of minutes (the last hour), hours (the last day), days (the last 30) or months (the last 12). Each bar has the color of the worst problem in its time, so even an outage of a few seconds is visible in a month. Its tooltip contains how long the pair was in each state. A click on a bar shows its time in smaller bars, for example the hours of a day. Above the bars, the share of `Healthy`, the number of outages and the time with problems are summed up. Maintenance does not count as a problem. The time in which Warden was stopped is gray, also after a crash.
 - **Emails of a pair:** A switch turns them off, for example during planned work. Then, Warden only writes the alerts of this pair to the log, and its card says "Emails off". Own recipients replace `Smtp:ToEmail` for this pair. They are in To, so they see each other, or in Bcc, so nobody sees the others. A change takes effect at once, without a restart, also for emails that are still waiting for the mail server: they are not sent after the emails were turned off, and they go to a corrected address.
 - **Adding a pair:** Warden checks it like all pairs when it starts, saves it and monitors it at once. The services must already exist.
+
+  ![Form to add a pair, with a Windows service as the main service and a container as its fallback](images/dashboard-add-pair.png)
+
 - **Removing a pair:** Warden first completes a running switch, which can take some minutes. If it is just returning to the main service (`Recovering`), it stops the main service again, like when Warden is stopped, so only the fallback keeps running. Afterwards, it neither starts nor stops the services any more. If the pair is added again later, it begins from the start, also for its alerts.
 - **Health of Warden:** The header shows whether Warden itself works, like `/health`.
 
@@ -233,6 +241,8 @@ The script asks for the password twice (at least 12 characters), lets Warden cre
 | `MainDown` | Like `FallbackActive`, but for pairs without a fallback (`None`): The main service has failed, and nothing replaces it. |
 | `Recovering` | The main service has been started again, but has to prove that it is stable. Until then, the fallback keeps running. |
 | `Maintenance` | Warden only checks both services, but neither starts nor stops them (see [Maintenance](#-maintenance)). |
+
+![When a pair goes from one state to another, and what Warden does then](images/states.png)
 
 After a restart of Warden, an outage or a maintenance goes on (see [History and Restart](#-history-and-restart)).
 
@@ -595,14 +605,38 @@ Example response of the history:
 
 ## 📐 Architectural Decisions
 
+```text
+src/Warden
+├── Program.cs           Starts Warden. Every line of its setup is one topic.
+├── Setup                Registers the services by topic (logging and the dashboard do it in their own folders)
+├── Domain               Rules of a pair
+│   ├── Monitoring       What Warden needs to know about a service
+│   └── StateMachine     Decides and performs the switches (Enums, Records with the events and alerts)
+├── Application          Monitoring, alerts, settings, login, history and restart
+├── Infrastructure       Windows services, Docker, URLs, files, log and mail server
+└── Api
+    ├── Contracts, Controllers, HealthChecks
+    └── Dashboard        Pages, Components, Layout, ViewModels, Models, Formatting, Authentication
+tests
+├── Warden.Tests               Unit tests and tests of the dashboard pages
+├── Warden.IntegrationTests    The whole application in memory
+└── Warden.ArchitectureTests   Rules for the layers and the clock
+```
+
 **Four layers, checked by tests**
-- `Domain` contains the state machine, and `Application` the monitoring, the alerts and the settings. `Infrastructure` accesses Windows services, Docker, URLs, files and the mail server, and `Api` contains the endpoints. Only `Program.cs` knows all of them.
+- `Domain` contains the state machine, and `Application` the monitoring, the alerts and the settings. `Infrastructure` accesses Windows services, Docker, URLs, files and the mail server, and `Api` contains the endpoints. Only `Program.cs` and the folder `Setup`, which registers the services, know all of them.
 - All layers are in the same project, so the compiler does not enforce this. The tests in `tests/Warden.ArchitectureTests` do it with [ArchUnitNET](https://github.com/TNG/ArchUnitNET). For example, the only library that `Domain` may use is `Stateless`, and only `Infrastructure` may access files and the network.
+- `Setup` may use every layer, so a test makes sure that it only contains static classes. Everything else belongs to a layer.
+- Every type has its own file, except for private helpers, and the subfolders show its kind, for example `Records` or `Interfaces`. The namespaces only name the topic. One namespace for each subfolder would create cycles between them, and a test forbids those.
 
 **Stateless over a custom state machine**
 - Invalid transitions (e.g. `HealthCheckOk` in the `Startup` state) throw an exception, so a bug in Warden cannot change the state unnoticed
 - `OnEntryAsync` and `OnEntryFromAsync` are built in. For example, the failover starts exactly when the pair enters `FallbackActive`. A custom implementation would need its own checks for this.
 - `CanFire()` shows whether a trigger is allowed in the current state, without manual state tables. For example, a successful check means nothing in `Healthy`, so Warden does not fire `HealthCheckOk` there.
+
+**The state machine decides, other classes act**
+- `PairStateMachine` only contains the states, their transitions and when a pair changes its state. `ServiceSwitcher` performs the failover and the return to the main service.
+- `MainServiceController` and `FallbackController` each take care of one of the two services: they count its checks and know when the next attempt to start it is due. `PairReporter` reports what happens and catches the errors of all operations, so the next step of a switch still runs.
 
 **MailKit over `System.Net.Mail.SmtpClient`**
 - Microsoft [does not recommend](https://learn.microsoft.com/en-us/dotnet/api/system.net.mail.smtpclient#remarks) `SmtpClient` for new development, because it does not support many modern protocols. It suggests MailKit or other libraries instead.
@@ -625,6 +659,10 @@ Example response of the history:
 - The runners notify a `StatusFeed` after every check and every change of a state. Notifying never waits, so a slow browser cannot delay a failover. The pages also update themselves every second, so times like "3 s ago" stay current.
 - The first answer already contains all pairs (prerendering), so the page shows them before the connection to the browser is open.
 - The whole dashboard is interactive, also the title in the head, because a page and the title that it sets need the same render mode. Only the sign-in is static, because only a normal request can set its cookie.
+
+**View models only where a page has logic**
+- The timeline, the emails of a pair, and adding and removing a pair each have a view model with their state and their logic. Their Razor files contain the markup. Blazor renders a component again after each of its events, so `INotifyPropertyChanged` is not needed.
+- Everything that only shows values has no view model, for example a card of the overview. An additional class would only pass the values on.
 
 **Pairs in their own file**
 - The dashboard has to change the list of pairs. `appsettings.json` belongs to the administrators, so Warden does not rewrite it. The pairs are in `data/pairs.json`, in the format of `MonitorPairs`.
