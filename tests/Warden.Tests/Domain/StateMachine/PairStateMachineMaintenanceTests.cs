@@ -178,6 +178,27 @@ public class PairStateMachineMaintenanceTests : PairSimulation
         Assert.Equal(2, _failedFallbackStops.Count);
     }
 
+    // [C]ROSS-CHECK: The pauses between the attempts to stop the fallback also begin from the start
+    [Fact]
+    public async Task EndOfMaintenance_ResetsPausesForStoppingFallback()
+    {
+        // Arrange: The pause has grown to 1 minute, and the last attempt was just now
+        (_fallback.Status, _fallback.StopError) = (HealthStatus.Running, new Exception("access denied"));
+        var machine = await CreatePairAsync(PairState.Healthy);
+        await TickAsync(machine, times: 100);
+        for (var stops = _fallback.Stops; _fallback.Stops == stops;)
+            await TickAsync(machine);
+
+        // Act
+        await machine.SetMaintenanceAsync(true);
+        await machine.SetMaintenanceAsync(false);
+        _fallback.StopError = null;
+        await TickAsync(machine, times: 3);
+
+        // Assert
+        Assert.Equal((PairState.Healthy, HealthStatus.Stopped), (machine.CurrentState, _fallback.Status));
+    }
+
     // [R]IGHT: After the maintenance, Warden makes sure that only the main service is running
     [Fact]
     public async Task EndOfMaintenance_StopsFallback_WhenBothServicesAreRunning()
