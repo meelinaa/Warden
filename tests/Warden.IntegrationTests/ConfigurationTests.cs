@@ -18,11 +18,11 @@ public class ConfigurationTests
     /// Returns the error that prevents the start, or null if the host starts. If it fails very quickly, WebApplicationFactory
     /// sometimes only finds a host that has already been disposed. The real error is then lost, so the start is repeated.
     /// </summary>
-    private static Exception? GetStartError(Action<IWebHostBuilder> configure)
+    private static Exception? GetStartError(Action<IWebHostBuilder> configure, string? dataFolder = null)
     {
         for (var attempt = 1; ; attempt++)
         {
-            using var baseFactory = new WardenApplicationFactory();
+            using var baseFactory = new WardenApplicationFactory { DataFolder = dataFolder };
             using var factory = baseFactory.WithWebHostBuilder(configure);
             var error = Record.Exception(() => factory.CreateClient());
             if (error is not ObjectDisposedException || attempt == 10)
@@ -160,6 +160,31 @@ public class ConfigurationTests
 
         // Assert
         Assert.Contains("Pair 'Broken', Main: The type '' is unknown", Assert.IsType<OptionsValidationException>(error).Message);
+    }
+
+    // [E]RROR: The settings are checked first, so a mistake in them changes nothing in the data folder. Later, the pairs would
+    // find the same mistake, but the state from before the restart has already been loaded then.
+    [Fact]
+    public void Host_DoesNotTouchItsData_WhenSettingsAreInvalid()
+    {
+        // Arrange: Warden renames a damaged file when it loads it.
+        var folder = Directory.CreateTempSubdirectory("warden-test-");
+        try
+        {
+            var checkpoint = Path.Combine(folder.FullName, "checkpoint.json");
+            File.WriteAllText(checkpoint, "damaged");
+
+            // Act
+            var error = GetStartError(builder => builder.UseSetting("MonitorSettings:AlertCooldown", "5"), folder.FullName);
+
+            // Assert
+            Assert.NotNull(error);
+            Assert.Equal([checkpoint], Directory.GetFiles(folder.FullName));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 
     // [E]RROR: A typo in a setting would have no effect. A value that cannot be read would even remove the whole pair without a message.
