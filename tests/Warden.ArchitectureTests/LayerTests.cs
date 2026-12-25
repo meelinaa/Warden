@@ -9,7 +9,7 @@ namespace Warden.ArchitectureTests;
 
 /// <summary>
 /// Checks the rules of the layers. Warden is a single project, so the compiler does not enforce them.
-/// Only Program.cs knows all layers and connects them.
+/// Only Program.cs and the classes in Setup know all layers and connect them.
 /// </summary>
 public class LayerTests
 {
@@ -80,10 +80,20 @@ public class LayerTests
 
     // [C]ROSS-CHECK: Otherwise, the rules would not apply to a class in a new or a misspelled namespace
     [Fact]
-    public void AllTypes_BelongToALayer()
+    public void AllTypes_BelongToALayerOrToTheSetup()
     {
         AssertNoViolations(Types().That().AreNot(typeof(Program))
-            .Should().ResideInNamespaceMatching(In(@"Warden\.(Api|Application|Domain|Infrastructure)")));
+            .Should().ResideInNamespaceMatching(In(@"Warden\.(Api|Application|Domain|Infrastructure|Setup)")));
+    }
+
+    // [C]ROSS-CHECK: Setup may use every layer, so it only registers services. Everything else belongs to a layer.
+    [Fact]
+    public void Setup_OnlyContainsStaticClasses()
+    {
+        var types = typeof(Program).Assembly.GetTypes().Where(type => type is { Namespace: "Warden.Setup", IsNested: false }).ToList();
+
+        Assert.NotEmpty(types);
+        Assert.All(types, type => Assert.True(type is { IsAbstract: true, IsSealed: true }, $"{type.Name} is not static."));
     }
 
     // [C]ROSS-CHECK: ArchUnitNET does not see the code of async iterators, so it would not find their violations.
