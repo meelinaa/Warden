@@ -25,7 +25,7 @@ services:
 
   # Shows the emails of Warden: http://localhost:8091
   mailpit:
-    image: axllent/mailpit:v1.34.0
+    image: axllent/mailpit:v1.35.0
     ports:
       - "127.0.0.1:8091:8025"
 
