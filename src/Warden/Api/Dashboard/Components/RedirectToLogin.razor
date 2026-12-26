@@ -1,0 +1,13 @@
+@namespace Warden.Api.Dashboard
+@inject NavigationManager Navigation
+
+@code {
+    /// <summary>
+    /// Leads to the sign-in and afterwards back to this page.
+    /// </summary>
+    protected override void OnInitialized()
+    {
+        string returnUrl = "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
+        Navigation.NavigateTo($"login?ReturnUrl={Uri.EscapeDataString(returnUrl)}", forceLoad: true);
+    }
+}

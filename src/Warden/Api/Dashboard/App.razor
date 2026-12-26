@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
+    <ResourcePreloader />
+    @* The shield of the logo. Browsers without SVG icons take favicon.ico, which shows the same shield. *@
+    <link rel="icon" href="@Assets["favicon.ico"]" sizes="16x16 32x32 48x48" />
+    <link rel="icon" href="@Assets["favicon.svg"]" type="image/svg+xml" />
+    <link rel="stylesheet" href="@Assets["dashboard.css"]" />
+    <HeadOutlet @rendermode="PageRenderMode" />
+</head>
+<body>
+    <Routes @rendermode="PageRenderMode" />
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    /// <summary>
+    /// The pages and the title in the head have to use the same render mode, because the title of a page is shown in the head.
+    /// So the whole dashboard is interactive. Only pages with [ExcludeFromInteractiveRouting] are static, like the sign-in.
+    /// </summary>
+    private IComponentRenderMode? PageRenderMode => HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+}

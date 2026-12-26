@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warden demo</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0d1117);
+  --text: light-dark(#16191d, #e6edf3);
+  --muted: light-dark(#5b6470, #9aa4b0);
+  --line: light-dark(#d8dde3, #30363d);
+  --none: light-dark(#eef1f4, #1b2129);
+  --good: light-dark(#c8f0d6, #0f4a28);
+  --warn: light-dark(#ffe1a8, #5c3d00);
+  --bad: light-dark(#ffd0cc, #67190f);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.5 system-ui, sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 32px max(16px, 4vw); }
+h1 { margin: 0 0 4px; font-size: 32px; line-height: 1.15; }
+h2 { margin: 32px 0 8px; font-size: 20px; }
+p { margin: 0 0 16px; }
+.muted { color: var(--muted); }
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 20px; }
+.panel { padding: 18px 20px; border-radius: 8px; background: var(--none); }
+.panel p { margin: 0; }
+.panel strong { display: block; margin: 2px 0; font-size: 34px; line-height: 1.2; }
+.good { background: var(--good); }
+.warn { background: var(--warn); }
+.bad { background: var(--bad); }
+code { padding: 2px 6px; border-radius: 4px; background: var(--none); font: 15px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+ol { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+ol li { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+time { color: var(--muted); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+<h1>Warden demo</h1>
+<p class="muted">A shop has a main and a fallback server. Warden monitors both of them.</p>
+
+<div class="panels" aria-live="polite">
+  <div class="panel" id="server"><p>The users are served by</p><strong>…</strong><p>&nbsp;</p></div>
+  <div class="panel" id="warden"><p>Warden reports</p><strong>…</strong><p>&nbsp;</p></div>
+</div>
+
+<h2>Try it</h2>
+<p>Stop the main server with <code>docker kill warden-demo-main</code> and watch what happens. After about 30 seconds, the main server is back.
+The alerts are in the <a href="http://localhost:8091">emails</a>.</p>
+
+<h2>What has happened so far</h2>
+<ol id="log"></ol>
+</main>
+
+<script>
+const servers = {
+  main: { text: 'Main server', color: 'good' },
+  fallback: { text: 'Fallback server', color: 'warn' },
+  none: { text: 'Nobody', color: 'bad' }
+};
+const stateColors = { Healthy: 'good', Degraded: 'warn', Recovering: 'warn', FallbackActive: 'warn', MainDown: 'bad', Maintenance: 'warn' };
+let server, state, outageStart;
+
+const log = text => {
+  const entry = document.createElement('li');
+  const time = document.createElement('time');
+  time.textContent = new Date().toLocaleTimeString('en-GB');
+  const span = document.createElement('span');
+  span.textContent = text;
+  entry.append(time, span);
+  document.getElementById('log').append(entry);
+};
+
+const show = (id, title, details, color) => {
+  const panel = document.getElementById(id);
+  panel.className = 'panel ' + color;
+  panel.querySelector('strong').textContent = title;
+  panel.querySelector('p:last-child').textContent = details || ' ';
+};
+
+const get = async path => {
+  const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+  if (!response.ok) throw new Error(response.status);
+  return response;
+};
+
+const checkServer = async () => {
+  let current = 'none';
+  try {
+    current = (await (await get('/shop')).text()).trim();
+  } catch { /* Neither server answers. */ }
+  if (!servers[current] || current === server) return;
+
+  if (current === 'none') {
+    outageStart = Date.now();
+    log('The shop does not answer.');
+  } else {
+    const gap = server === 'none' ? ` after ${Math.round((Date.now() - outageStart) / 1000)} seconds without an answer` : '';
+    log(`The ${servers[current].text.toLowerCase()} answers${gap}.`);
+  }
+  server = current;
+  show('server', servers[current].text, '', servers[current].color);
+};
+
+const checkWarden = async () => {
+  let pair;
+  try {
+    [pair] = await (await get('/warden')).json();
+  } catch { /* Warden is not running yet. */ }
+  const current = pair?.state ?? 'No answer';
+  const details = pair ? `Main server: ${pair.lastMainHealth ?? 'not checked yet'}, fallback: ${pair.lastFallbackHealth ?? 'not checked yet'}` : '';
+  show('warden', current, details, stateColors[current] ?? '');
+  if (current === state) return;
+
+  if (pair) log(state && state !== 'No answer' ? `Warden: ${state} → ${current}` : `Warden: ${current}`);
+  state = current;
+};
+
+const repeat = async check => {
+  await check();
+  setTimeout(() => repeat(check), 500);
+};
+repeat(checkServer);
+repeat(checkWarden);
+</script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+@namespace Warden.Api.Dashboard
+@inject EmailAlertsViewModel ViewModel
+
+@*
+    The switch saves at once, like every switch. The addresses belong to people, so only a signed-in user sees them.
+*@
+@{
+    MonitorPairConfig config = ViewModel.Current;
+}
+<section class="panel emails" aria-labelledby="emails-title">
+    <div class="panel-title">
+        <h2 id="emails-title">Email alerts</h2>
+        <AuthorizeView>
+            <Authorized>
+                <button type="button" role="switch" class="switch" aria-checked="@(config.SendEmails ? "true" : "false")" aria-labelledby="emails-title"
+                        disabled="@ViewModel.IsSaving" @onclick="ViewModel.ToggleAsync"><span class="knob"></span></button>
+            </Authorized>
+            <NotAuthorized>
+                <span role="switch" class="switch" aria-checked="@(config.SendEmails ? "true" : "false")" aria-disabled="true" aria-labelledby="emails-title"><span class="knob"></span></span>
+            </NotAuthorized>
+        </AuthorizeView>
+    </div>
+    <p class="hint">@(config.SendEmails
+        ? "Warden sends every alert of this pair by email. The log contains them as well."
+        : "Turned off. Warden only writes the alerts of this pair to the log.")</p>
+
+    <AuthorizeView>
+        <Authorized>
+            @if (config.EmailRecipients.Count == 0)
+            {
+                <p class="recipients-default">They go to the default address <b>@ViewModel.DefaultRecipient</b>.</p>
+            }
+            else
+            {
+                <ul class="recipients" aria-label="Recipients">
+                    @foreach (string recipient in config.EmailRecipients)
+                    {
+                        <li>
+                            <span>@recipient</span>
+                            <button type="button" class="icon-button" aria-label="Remove @recipient" title="Remove" disabled="@ViewModel.IsSaving"
+                                    @onclick="() => ViewModel.RemoveAsync(recipient)">×</button>
+                        </li>
+                    }
+                </ul>
+            }
+            <div class="add-recipient">
+                <input id="new-recipients" type="email" multiple placeholder="name@example.com" autocomplete="off" aria-label="Add recipients"
+                       @bind="ViewModel.NewRecipients" @bind:event="oninput" @onkeydown="AddOnEnterAsync" />
+                <button type="button" class="button quiet small" disabled="@ViewModel.IsSaving" @onclick="ViewModel.AddAsync">Add</button>
+            </div>
+            <p class="hint">Several addresses can be separated by commas. Without own recipients, the alerts go to the default address.</p>
+            <div class="recipient-field">
+                <span id="recipient-field-label">Recipients in</span>
+                <div class="segmented" role="group" aria-labelledby="recipient-field-label">
+                    @foreach (EmailRecipientField field in Enum.GetValues<EmailRecipientField>())
+                    {
+                        bool isChosen = field == config.EmailRecipientField;
+                        <button type="button" class="@(isChosen ? "active" : null)" aria-pressed="@(isChosen ? "true" : "false")" disabled="@ViewModel.IsSaving"
+                                @onclick="() => ViewModel.ChooseFieldAsync(field)">@field</button>
+                    }
+                </div>
+            </div>
+            <p class="hint">@(config.EmailRecipientField == EmailRecipientField.Bcc
+                ? "No recipient sees the addresses of the others."
+                : "Every recipient sees the addresses of the others.")</p>
+            <Errors Messages="ViewModel.Errors" />
+        </Authorized>
+        <NotAuthorized>
+            <p class="recipients-default">@ViewModel.DescribeRecipients()</p>
+            <SignInHint Action="To change the emails," />
+        </NotAuthorized>
+    </AuthorizeView>
+</section>
+
+@code {
+    /// <summary>
+    /// The settings of the pair when the page was rendered.
+    /// </summary>
+    [Parameter, EditorRequired]
+    public MonitorPairConfig Pair { get; set; } = default!;
+
+    /// <inheritdoc/>
+    protected override void OnParametersSet() => ViewModel.Pair = Pair;
+
+    private Task AddOnEnterAsync(KeyboardEventArgs args) => args.Key == "Enter" ? ViewModel.AddAsync() : Task.CompletedTask;
+}

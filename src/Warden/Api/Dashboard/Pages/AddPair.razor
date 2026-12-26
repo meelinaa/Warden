@@ -1,0 +1,62 @@
+@page "/add"
+@attribute [Authorize]
+@inject AddPairViewModel ViewModel
+@inject NavigationManager Navigation
+
+<PageTitle>Add pair · Warden</PageTitle>
+
+<div class="page-head">
+    <div>
+        <p class="crumb"><a href="">Pairs</a> /</p>
+        <h1>Add a pair</h1>
+        <p class="lead">Warden checks the main service and the fallback. If the main service fails, Warden stops it, starts the fallback
+            and sends an email. The services must already exist. Warden starts to monitor the pair at once.</p>
+    </div>
+</div>
+
+<EditForm Model="ViewModel.Input" FormName="add-pair" OnSubmit="AddAsync" class="form">
+    <label for="pair-name">Name of the pair</label>
+    <InputText id="pair-name" @bind-Value="ViewModel.Input.Name" placeholder="OrderService" autocomplete="off" />
+
+    <div class="columns">
+        <TargetFields Title="Main service" Target="ViewModel.Input.Main" />
+        <TargetFields Title="Fallback" Target="ViewModel.Input.Fallback" AllowNone="true" />
+    </div>
+
+    <details class="advanced">
+        <summary>When Warden switches</summary>
+        <div class="numbers">
+            <label for="interval">Check every … seconds</label>
+            <InputNumber TValue="int" id="interval" @bind-Value="ViewModel.Input.HealthCheckIntervalSeconds" min="1" />
+            <label for="failures">Failover after … failed checks in a row</label>
+            <InputNumber TValue="int" id="failures" @bind-Value="ViewModel.Input.FailureThreshold" min="1" />
+            <label for="successes">Stable after … successful checks in a row</label>
+            <InputNumber TValue="int" id="successes" @bind-Value="ViewModel.Input.RecoveryThreshold" min="1" />
+            <label for="pending">A changing status may last … seconds</label>
+            <InputNumber TValue="int" id="pending" @bind-Value="ViewModel.Input.PendingTimeoutSeconds" min="1" />
+            <label for="delay">First return to the main service after … seconds</label>
+            <InputNumber TValue="int" id="delay" @bind-Value="ViewModel.Input.RecoveryDelaySeconds" min="1" />
+        </div>
+        <label class="check">
+            <InputCheckbox @bind-Value="ViewModel.Input.AutomaticRecovery" />
+            Return to the main service automatically
+        </label>
+        <p class="hint">During the return, both services run at the same time. Turn this off if that is not possible,
+            for example because both use the same port.</p>
+    </details>
+
+    <Errors Messages="ViewModel.Errors" />
+
+    <div class="actions">
+        <button type="submit" class="button" disabled="@ViewModel.IsSaving">@(ViewModel.IsSaving ? "Adding…" : "Add pair")</button>
+        <a class="button quiet" href="">Cancel</a>
+    </div>
+</EditForm>
+
+@code {
+    private async Task AddAsync()
+    {
+        if (await ViewModel.AddAsync() is { } name)
+            Navigation.NavigateTo(Display.PairLink(name));
+    }
+}

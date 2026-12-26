@@ -1,0 +1,7 @@
+# Docker only gets what the Dockerfile needs. The settings for production may contain a password.
+*
+!Directory.*.props
+!src/Warden
+**/bin
+**/obj
+**/appsettings.Production.json

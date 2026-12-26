@@ -1,0 +1,146 @@
+@namespace Warden.Api.Dashboard
+@using Warden.Application.Storage
+@inject TimelineViewModel ViewModel
+
+@*
+    Every bar sums up one minute, hour, day or month. Its color is the worst problem in its time, so even a short outage stays visible.
+    The exact durations are in its tooltip. A click on a bar shows its time in smaller bars.
+*@
+@{
+    TimelineSummary summary = ViewModel.Summary;
+    IReadOnlyList<TimelineBar> bars = ViewModel.Bars;
+}
+
+<section class="panel timeline" aria-labelledby="timeline-title">
+    <header class="timeline-head">
+        <div>
+            <h2 id="timeline-title">Timeline</h2>
+            <p class="timeline-range">@ViewModel.Range</p>
+        </div>
+        <div class="timeline-controls">
+            <div class="segmented" role="group" aria-label="Time of one bar">
+                @foreach (TimelineScale scale in Enum.GetValues<TimelineScale>())
+                {
+                    <button type="button" class="@(scale == ViewModel.Scale ? "active" : null)" aria-pressed="@(scale == ViewModel.Scale ? "true" : "false")"
+                            @onclick="() => ViewModel.Show(scale)">@scale</button>
+                }
+            </div>
+            <div class="paging">
+                <button type="button" class="icon-button" aria-label="Earlier" title="Earlier" @onclick="ViewModel.ShowEarlier">‹</button>
+                <button type="button" class="icon-button" aria-label="Later" title="Later" disabled="@ViewModel.IsLive" @onclick="ViewModel.ShowLater">›</button>
+                <button type="button" class="button quiet small" disabled="@ViewModel.IsLive" @onclick="ViewModel.ShowNow">Now</button>
+            </div>
+        </div>
+    </header>
+
+    <p class="timeline-summary">
+        @if (ViewModel.HealthyShare is { } share)
+        {
+            <span title="Share of the time with a result of a check, without maintenance"><b>@share</b> healthy</span>
+        }
+        else
+        {
+            <span>No result of a check in this time</span>
+        }
+        @if (summary.Outages > 0)
+        {
+            <span><b>@summary.Outages</b> @(summary.Outages == 1 ? "outage" : "outages")</span>
+        }
+        @if (summary.Problems > TimeSpan.Zero)
+        {
+            <span><b>@Display.Duration(summary.Problems)</b> with problems</span>
+        }
+        @if (summary.Maintenance > TimeSpan.Zero)
+        {
+            <span><b>@Display.Duration(summary.Maintenance)</b> in maintenance</span>
+        }
+        @if (summary.NoResult > TimeSpan.Zero)
+        {
+            <span title="Warden was stopped or had not checked the pair yet, or the change is too old for the history"><b>@Display.Duration(summary.NoResult)</b> without result</span>
+        }
+    </p>
+
+    <div class="bars">
+        @for (int index = 0; index < bars.Count; index++)
+        {
+            TimelineBar bar = bars[index];
+            string css = $"bar bar-{CssClass(bar)}{(index < 4 ? " tip-start" : index >= bars.Count - 4 ? " tip-end" : "")}";
+            if (ViewModel.CanZoom && !bar.IsFuture)
+            {
+                <button type="button" class="@css" aria-label="@ViewModel.Describe(bar)" @onclick="() => ViewModel.ZoomInto(bar)">@Tip(bar, canZoom: true)</button>
+            }
+            else
+            {
+                <span class="@css" role="img" tabindex="0" aria-label="@ViewModel.Describe(bar)">@Tip(bar, canZoom: false)</span>
+            }
+        }
+    </div>
+    <div class="axis" aria-hidden="true">
+        @for (int index = 0; index < bars.Count; index++)
+        {
+            <span>@ViewModel.GetAxisLabel(index)</span>
+        }
+    </div>
+
+    <ul class="timeline-legend">
+        @foreach (StateInfo info in ViewModel.ShownStates)
+        {
+            <li><i class="key bar-@info.CssClass"></i>@info.State</li>
+        }
+        @if (ViewModel.HasTimeWithoutResult)
+        {
+            <li><i class="key bar-none"></i>No result</li>
+        }
+    </ul>
+</section>
+
+@code {
+    /// <summary>
+    /// The history of the pair, beginning with the newest change.
+    /// </summary>
+    [Parameter, EditorRequired]
+    public IReadOnlyList<HistoryEntry> Changes { get; set; } = [];
+
+    /// <summary>
+    /// False if Warden does not monitor the pair now. Then, there is no result after its last change.
+    /// </summary>
+    [Parameter]
+    public bool IsMonitored { get; set; }
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset Now { get; set; }
+
+    /// <inheritdoc/>
+    protected override void OnParametersSet() => ViewModel.Update(Changes, IsMonitored, Now);
+
+    private RenderFragment Tip(TimelineBar bar, bool canZoom) =>
+        @<span class="tip" aria-hidden="true">
+            <b>@ViewModel.GetTitle(bar)</b>
+            @if (bar.IsFuture)
+            {
+                <span class="tip-note">Not yet</span>
+            }
+            else
+            {
+                @foreach (StateInfo info in StateInfo.All.Where(info => bar.Get(info.State) > TimeSpan.Zero))
+                {
+                    <span class="tip-row"><i class="key bar-@info.CssClass"></i>@info.State<em>@Display.Duration(bar.Get(info.State))</em></span>
+                }
+                @if (bar.NoResult > TimeSpan.Zero)
+                {
+                    <span class="tip-row"><i class="key bar-none"></i>No result<em>@Display.Duration(bar.NoResult)</em></span>
+                }
+                @if (bar.Outages > 0)
+                {
+                    <span class="tip-note">@TimelineViewModel.DescribeOutages(bar)</span>
+                }
+                @if (canZoom)
+                {
+                    <span class="tip-hint">Click to see the @((ViewModel.Scale - 1).ToString().ToLowerInvariant())</span>
+                }
+            }
+        </span>;
+
+    private static string CssClass(TimelineBar bar)
+        => bar.IsFuture ? "future" : bar.Shown is { } state ? StateInfo.Get(state).CssClass : "none";
+}

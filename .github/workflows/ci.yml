@@ -9,27 +9,35 @@ on:
       - master
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
   build-and-test:
-    name: Build & Test
-    runs-on: ubuntu-latest
-    
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false # Always show the results of both systems
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Cache NuGet Packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '.config/dotnet-tools.json') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
 
@@ -39,44 +47,81 @@ jobs:
       - name: Build (Release)
         run: dotnet build Warden.slnx -c Release --no-restore
 
+      # If a test hangs for 2 minutes, the run ends and shows its name.
       - name: Run Tests & Code Coverage
-        run: dotnet test Warden.slnx -c Release --no-build --verbosity normal --collect:"XPlat Code Coverage" --results-directory ./TestResults
+        run: dotnet test Warden.slnx -c Release --no-build --verbosity normal --blame-hang-timeout 2m --blame-hang-dump-type none --settings tests/coverlet.runsettings --collect:"XPlat Code Coverage" --results-directory TestResults
 
-      - name: Upload Coverage Artifact
-        uses: actions/upload-artifact@v4
+      # Merges the reports of both test projects. Fails if the tests cover less than 95 % of the lines.
+      - name: Check Code Coverage
+        run: |
+          dotnet tool restore
+          result=0
+          dotnet reportgenerator "-reports:TestResults/**/coverage.cobertura.xml" -targetdir:CoverageReport "-reporttypes:MarkdownSummaryGithub;Html" minimumCoverageThresholds:lineCoverage=95 || result=$?
+          cat CoverageReport/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+          exit $result
+
+      - name: Upload Coverage Report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
-          name: code-coverage-report
-          path: ./TestResults/**/*.xml
+          name: code-coverage-report-${{ matrix.os }}
+          path: CoverageReport
+          if-no-files-found: ignore
           retention-days: 7
+
+      # Publishes Warden, starts it and checks that it really monitors something.
+      - name: Test Published App
+        run: bash tests/smoke-test.sh
+
+  # Plays the demo with real containers: outage, failover, alert and the return to the main server.
+  demo:
+    name: Demo (End-to-End Test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Run Demo
+        run: bash demo/test.sh
 
   lint:
     name: Lint & Format Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-
-  security:
-    name: Security Scan
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Restore Dependencies
         run: dotnet restore Warden.slnx
 
-      - name: Dependency Vulnerability Check
-        run: dotnet list package --vulnerable
+      - name: Check Formatting
+        run: dotnet format Warden.slnx --verify-no-changes --no-restore
+
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # NU1903 and NU1904: A package has a known vulnerability with high or critical severity. This also applies to
+      # packages that are only used by other packages. NU1900 and NU1905: The packages could not be checked.
+      # All of these fail the job. Less severe vulnerabilities are shown as warnings.
+      - name: Check Packages for Known Vulnerabilities
+        run: dotnet restore Warden.slnx -p:NuGetAuditMode=all "-p:WarningsAsErrors=NU1900%3BNU1903%3BNU1904%3BNU1905"

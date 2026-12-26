@@ -1,0 +1,20 @@
+@namespace Warden.Api.Dashboard
+@inject DashboardLogin Login
+
+@* Tells how to get the right to change the pairs. *@
+@if (Login.IsSetUp)
+{
+    <p class="hint">@Action <a href="login">Sign in</a> first.</p>
+}
+else
+{
+    <p class="hint">@Action an administrator first sets up a login on the server: <code>.\scripts\warden.ps1 password</code></p>
+}
+
+@code {
+    /// <summary>
+    /// What needs the sign-in, for example "To add pairs,".
+    /// </summary>
+    [Parameter, EditorRequired]
+    public string Action { get; set; } = "";
+}

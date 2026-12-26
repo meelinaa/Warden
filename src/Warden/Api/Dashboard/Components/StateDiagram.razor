@@ -1,0 +1,126 @@
+@namespace Warden.Api.Dashboard
+@*
+    A sketch of when a pair goes from one state to another. It is drawn by hand, so a test compares its arrows with PairStateMachine:
+    every arrow is an allowed change, and every allowed change has an arrow. The numbers are the defaults.
+*@
+<figure class="state-diagram">
+    <figcaption id="state-diagram-caption">When a pair changes its state</figcaption>
+    <div class="diagram-scroll">
+        <svg viewBox="0 0 1010 432" role="img" aria-labelledby="state-diagram-caption" aria-describedby="state-diagram-text">
+            <desc id="state-diagram-text">@Description</desc>
+            <defs>
+                @foreach (string color in Colors)
+                {
+                    <marker id="sd-head-@color" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+                        <path d="M0 0 L10 5 L0 10 z" class="sd-head sd-@color" />
+                    </marker>
+                }
+            </defs>
+            @foreach (Arrow arrow in Arrows)
+            {
+                <path d="@arrow.Path" class="sd-arrow sd-@arrow.Color" marker-end="url(#sd-head-@arrow.Color)"
+                      data-from="@(string.Join(' ', arrow.From))" data-to="@(string.Join(' ', arrow.To))" />
+            }
+            @* Razor reads a <text> at the beginning of a block as its own keyword, so each one is in a <g>. *@
+            @foreach (Label label in Labels)
+            {
+                <g><text x="@label.X" y="@label.Y" text-anchor="@label.Anchor" class="@(label.IsNote ? "sd-note" : "sd-label")">@label.Text</text></g>
+            }
+            @foreach (Box box in Boxes)
+            {
+                <g class="sd-box sd-@box.CssClass" data-states="@(string.Join(' ', box.States))">
+                    <rect x="@box.X" y="@box.Y" width="@BoxWidth" height="@box.Height" rx="14" />
+                    <text x="@(box.X + BoxWidth / 2)" y="@(box.Y + 27)" text-anchor="middle" class="sd-name">@box.States[0]</text>
+                    @for (int line = 0; line < box.Lines.Length; line++)
+                    {
+                        <g><text x="@(box.X + BoxWidth / 2)" y="@(box.Y + 46 + 17 * line)" text-anchor="middle" class="sd-sub">@box.Lines[line]</text></g>
+                    }
+                </g>
+            }
+        </svg>
+    </div>
+    <p class="hint">The numbers are the defaults. Each pair shows its own under “When Warden switches”, and whether Warden starts the main service again by itself.</p>
+</figure>
+
+@code {
+    private const int BoxWidth = 170;
+
+    private static readonly string Failures = Count(PairPolicy.Default.FailureThreshold, "failure", "failures");
+    private static readonly string Successes = Count(PairPolicy.Default.RecoveryThreshold, "success", "successes");
+
+    /// <summary>
+    /// The colors of the states, as in the badges. An arrow has the color of the state that it leads to.
+    /// </summary>
+    private static readonly string[] Colors = ["idle", "ok", "warn", "bad", "rec", "maint"];
+
+    private static readonly PairState[] Outage = [PairState.FallbackActive, PairState.MainDown];
+
+    /// <param name="States">More than one if the box stands for alternatives. The first one is its name.</param>
+    private sealed record Box(PairState[] States, string CssClass, int X, int Y, int Height, string[] Lines);
+
+    private sealed record Arrow(PairState[] From, PairState[] To, string Color, string Path);
+
+    /// <param name="IsNote">True for what Warden does, false for when the state changes.</param>
+    private sealed record Label(int X, int Y, string Anchor, string Text, bool IsNote = false);
+
+    private static readonly Box[] Boxes =
+    [
+        new([PairState.Startup], "startup", 20, 70, 62, ["no result yet"]),
+        new([PairState.Healthy], "healthy", 300, 70, 62, ["main does the work"]),
+        new([PairState.Degraded], "degraded", 580, 70, 62, ["counts failed checks"]),
+        new(Outage, "fallback", 825, 62, 78, ["or MainDown,", "if there is no fallback"]),
+        new([PairState.Recovering], "recovering", 580, 300, 62, ["main must prove itself"]),
+        new([PairState.Maintenance], "maintenance", 20, 300, 62, ["checks only, no failover"])
+    ];
+
+    private static readonly Arrow[] Arrows =
+    [
+        new([PairState.Startup], [PairState.Healthy], "ok", "M190 101 H300"),
+        new([PairState.Startup], [PairState.Degraded], "warn", "M105 70 C105 10 665 10 665 70"),
+        new([PairState.Healthy], [PairState.Degraded], "warn", "M470 92 H580"),
+        new([PairState.Degraded], [PairState.Healthy], "ok", "M580 112 H470"),
+        new([PairState.Degraded], Outage, "bad", "M750 101 H825"),
+        new(Outage, [PairState.Recovering], "rec", "M975 140 V331 H750"),
+        new([PairState.Recovering], Outage, "bad", "M705 300 L836 140"),
+        new([PairState.Recovering], [PairState.Healthy], "ok", "M580 331 H385 V132"),
+        new([PairState.Maintenance], [PairState.Startup], "idle", "M105 300 V132"),
+        new([PairState.Startup, PairState.Healthy, PairState.Degraded, PairState.FallbackActive, PairState.MainDown, PairState.Recovering],
+            [PairState.Maintenance], "maint", "M105 420 V362")
+    ];
+
+    private static readonly Label[] Labels =
+    [
+        new(245, 92, "middle", "check succeeds"),
+        new(385, 14, "middle", "check fails"),
+        new(525, 84, "middle", "check fails"),
+        new(525, 130, "middle", "check succeeds"),
+        new(787, 92, "middle", Failures),
+        new(787, 118, "middle", "in a row"),
+        new(900, 162, "middle", "stops main,", IsNote: true),
+        new(900, 178, "middle", "starts the fallback,", IsNote: true),
+        new(900, 194, "middle", "sends an alert", IsNote: true),
+        new(862, 322, "middle", "Warden starts main again"),
+        new(862, 350, "middle", "or it runs by itself"),
+        new(738, 226, "end", "check fails:"),
+        new(738, 242, "end", "stops main again", IsNote: true),
+        new(482, 322, "middle", $"{Successes} in a row"),
+        new(482, 350, "middle", "stops the fallback,", IsNote: true),
+        new(482, 366, "middle", "sends an alert", IsNote: true),
+        new(115, 222, "start", "maintenance ends"),
+        new(117, 414, "start", "from every state, as soon as maintenance.txt names the pair")
+    ];
+
+    /// <summary>
+    /// The same as the sketch, for screen readers.
+    /// </summary>
+    private static readonly string Description =
+        "Startup becomes Healthy when a check succeeds, and Degraded when a check fails. Healthy becomes Degraded when a check fails. "
+        + $"Degraded becomes Healthy again when a check succeeds. After {Failures} in a row, Warden stops the main service, starts the fallback "
+        + "and sends an alert: the pair becomes FallbackActive, or MainDown if there is no fallback. It becomes Recovering when Warden starts "
+        + $"the main service again, or when the main service runs again by itself. After {Successes} in a row, Warden stops the fallback and "
+        + "sends an alert, and the pair is Healthy again. If a check fails during Recovering, Warden stops the main service again, and the pair "
+        + "goes back to FallbackActive or MainDown. In every state, the pair goes to Maintenance as soon as maintenance.txt names it. "
+        + "When the maintenance ends, it begins again with Startup.";
+
+    private static string Count(int count, string one, string many) => count == 1 ? $"1 {one}" : $"{count} {many}";
+}

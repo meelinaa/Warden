@@ -3,12 +3,16 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
+# Settings for production. They may contain passwords.
+appsettings.Production.json
+
 # User-specific files
 *.rsuser
 *.suo
 *.user
 *.userosscache
 *.sln.docstates
+docs
 
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
@@ -43,6 +47,7 @@ Generated\ Files/
 
 # MSTest test Results
 [Tt]est[Rr]esult*/
+CoverageReport/
 [Bb]uild[Ll]og.*
 
 # NUnit

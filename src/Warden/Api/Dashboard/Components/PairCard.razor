@@ -1,0 +1,61 @@
+@namespace Warden.Api.Dashboard
+@{
+    PairSnapshot? snapshot = Pair.Snapshot;
+}
+@* The link of the name covers the whole card, so a click anywhere opens the pair. Screen readers still read a short link. *@
+<article class="card card-@(snapshot is null ? "none" : StateInfo.Get(snapshot.State).CssClass)">
+    <header>
+        <h2><a href="@Display.PairLink(Pair.Name)" class="card-link">@Pair.Name</a></h2>
+        @if (snapshot is not null)
+        {
+            <StateBadge State="snapshot.State" />
+        }
+        else
+        {
+            <span class="state state-none" title="Warden does not monitor this pair. The log says why.">Not monitored</span>
+        }
+    </header>
+
+    @if (Pair.IsBeingRemoved)
+    {
+        <p class="note">Being removed. Warden completes a running switch first.</p>
+    }
+    else if (snapshot is not null)
+    {
+        <p class="since">For @Display.Duration(Now - snapshot.StateChangedAt)</p>
+    }
+    else
+    {
+        <p class="since">Warden does not monitor this pair. The log says why.</p>
+    }
+
+    <dl class="targets">
+        <dt>Main</dt>
+        <dd><span>@Display.Target(Pair.Config.Main)</span> <HealthBadge Status="snapshot?.MainHealth" /></dd>
+        <dt>Fallback</dt>
+        <dd>
+            <span>@Display.Target(Pair.Config.Fallback)</span>
+            @if (Pair.Config.Fallback.GetTargetType() != MonitorTargetType.None)
+            {
+                <HealthBadge Status="snapshot?.FallbackHealth" />
+            }
+        </dd>
+    </dl>
+
+    <footer>
+        <p class="checked @(Pair.IsLate(Now) ? "late" : "")">Last check: @Display.Ago(snapshot?.LastCheckedAt, Now)</p>
+        @if (!Pair.Config.SendEmails)
+        {
+            <span class="mail-off" title="Warden only writes the alerts of this pair to the log.">Emails off</span>
+        }
+        <span class="more" aria-hidden="true">Details →</span>
+    </footer>
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public PairView Pair { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DateTimeOffset Now { get; set; }
+}

@@ -1,0 +1,79 @@
+@page "/"
+@inherits LiveComponent
+@inject PairCatalog Catalog
+@inject PairManager PairManager
+
+<PageTitle>Pairs · Warden</PageTitle>
+
+@{
+    IReadOnlyList<PairView> pairs = PairView.GetAll(Catalog, PairManager);
+    DateTimeOffset now = Time.GetUtcNow();
+    int notMonitored = pairs.Count(pair => pair.Snapshot is null);
+}
+
+<div class="page-head">
+    <div>
+        <h1>Monitored pairs</h1>
+        <p class="lead">Each pair is a main service and its fallback. This page updates itself.</p>
+    </div>
+    <AuthorizeView>
+        <Authorized>
+            <a class="button" href="add">Add pair</a>
+        </Authorized>
+    </AuthorizeView>
+</div>
+
+<ul class="state-summary" aria-label="Pairs per state">
+    @foreach (StateInfo info in StateInfo.All)
+    {
+        int count = pairs.Count(pair => pair.Snapshot?.State == info.State);
+        <li class="stat stat-@info.CssClass @(count == 0 ? "empty" : "")">
+            <b>@count</b>
+            <StateBadge State="info.State" />
+        </li>
+    }
+    @if (notMonitored > 0)
+    {
+        <li class="stat stat-none">
+            <b>@notMonitored</b>
+            <span class="state state-none" title="Warden does not monitor these pairs. The log says why.">Not monitored</span>
+        </li>
+    }
+</ul>
+
+@if (pairs.Count == 0)
+{
+    <section class="empty">
+        <h2>No pairs yet</h2>
+        <p>Warden monitors nothing until a pair of a main service and its fallback is added.</p>
+        <AuthorizeView>
+            <Authorized>
+                <a class="button" href="add">Add the first pair</a>
+            </Authorized>
+            <NotAuthorized>
+                <SignInHint Action="To add pairs," />
+            </NotAuthorized>
+        </AuthorizeView>
+    </section>
+}
+else
+{
+    <div class="cards">
+        @foreach (PairView pair in pairs)
+        {
+            <PairCard @key="pair.Name" Pair="pair" Now="now" />
+        }
+    </div>
+}
+
+<details class="legend">
+    <summary>What the states mean</summary>
+    <dl>
+        @foreach (StateInfo info in StateInfo.All)
+        {
+            <dt><StateBadge State="info.State" /></dt>
+            <dd>@info.Description</dd>
+        }
+    </dl>
+    <StateDiagram />
+</details>

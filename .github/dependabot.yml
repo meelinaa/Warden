@@ -1,0 +1,46 @@
+# Dependabot suggests package updates as pull requests, and the CI tests them.
+version: 2
+
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14 # Faulty or compromised versions are usually removed within this time. Security updates do not wait.
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The major version of these packages must match the target framework (.NET 11).
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+
+  - package-ecosystem: docker-compose
+    directories:
+      - /
+      - /demo
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+
+  - package-ecosystem: docker
+    directory: /demo
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    ignore:
+      # The images of .NET must match the target framework (.NET 11).
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
